@@ -434,29 +434,76 @@ async function moveChecked() {
 }
 
 // ---------- Tale ----------
-let rec;
+// Lytter indtil du trykker igen, eller indtil der har været stille i et stykke tid.
+const SILENCE_MS = 3500;      // stilhed efter du har sagt noget → færdig
+const NOTHING_MS = 10000;     // intet sagt overhovedet → giv op
+let rec, voice = null;
 function onFab() {
   if (S.view === 'receipts') return receiptForm({});
   if (S.view !== 'list') go('list');
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { $('#addInput')?.focus(); return toast('Brug mikrofonen på tastaturet til at indtale'); }
-  if (S.listening) { rec?.stop(); return; }
+  if (voice) return finishVoice(true);
+  voice = { committed: '', session: '', timer: null, said: false };
+  showVoice();
+  startRec(SR);
+  armTimer();
+}
+function startRec(SR) {
   rec = new SR();
-  rec.lang = 'da-DK'; rec.interimResults = true; rec.continuous = false;
-  let finalText = '';
+  rec.lang = 'da-DK'; rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 1;
   rec.onresult = e => {
-    let t = '';
-    for (const r of e.results) { t += r[0].transcript; if (r.isFinal) finalText = t; }
-    const inp = $('#addInput'); if (inp) inp.value = t;
+    if (!voice) return;
+    // Byg sessionens tekst; Chrome på Android gentager nogle gange tidligere tekst – fjern dubletter
+    const parts = [];
+    for (const r of e.results) {
+      const t = r[0].transcript.trim(); if (!t) continue;
+      if (parts.length && t.toLowerCase().startsWith(parts[parts.length - 1].toLowerCase())) parts[parts.length - 1] = t;
+      else parts.push(t);
+    }
+    voice.session = parts.join(' ');
+    voice.said = true;
+    updateVoice(); armTimer();
   };
-  rec.onerror = e => { if (e.error === 'not-allowed') toast('Giv appen lov til at bruge mikrofonen'); else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Talegenkendelse fejlede – prøv tastaturets mikrofon'); };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { toast('Giv appen lov til at bruge mikrofonen'); finishVoice(false); }
+    else if (e.error === 'network') { toast('Talegenkendelse kræver net – brug tastaturets mikrofon'); finishVoice(false); }
+  };
   rec.onend = () => {
-    S.listening = false; $('#fab').classList.remove('listening');
-    const text = (finalText || $('#addInput')?.value || '').trim();
-    if (text) addFromText(text);
+    if (!voice) return;
+    // Android stopper selv efter en kort pause – start igen, så du kan tænke dig om
+    voice.committed = [voice.committed, voice.session].filter(Boolean).join(', ');
+    voice.session = '';
+    try { startRec(SR); } catch { finishVoice(true); }
   };
-  S.listening = true; $('#fab').classList.add('listening');
-  try { rec.start(); } catch { S.listening = false; $('#fab').classList.remove('listening'); }
+  try { rec.start(); } catch { finishVoice(false); }
+}
+function armTimer() {
+  clearTimeout(voice.timer);
+  voice.timer = setTimeout(() => finishVoice(true), voice.said ? SILENCE_MS : NOTHING_MS);
+}
+const voiceText = () => [voice.committed, voice.session].filter(Boolean).join(', ').trim();
+function showVoice() {
+  $('#fab').classList.add('listening');
+  $('#fab').innerHTML = '<i class="ti ti-check"></i>';
+  const v = document.createElement('div');
+  v.className = 'voice';
+  v.innerHTML = `<div class="voice-head"><span class="rec-dot"></span> Lytter… <button id="vCancel">Annullér</button></div>
+    <div class="voice-text" id="vText">Sig fx "mælk og rugbrød til Netto"</div>
+    <div class="voice-tip">Tryk på ✓ når du er færdig, eller hold en lille pause.</div>`;
+  document.body.appendChild(v);
+  $('#vCancel').onclick = () => finishVoice(false);
+}
+function updateVoice() { const el = $('#vText'); if (el) { el.textContent = voiceText(); el.classList.add('has'); } }
+function finishVoice(submit) {
+  if (!voice) return;
+  const text = voiceText();
+  clearTimeout(voice.timer);
+  voice = null;
+  try { rec.onend = null; rec.stop(); } catch {}
+  $('.voice')?.remove();
+  const fab = $('#fab'); fab.classList.remove('listening'); fab.innerHTML = '<i class="ti ti-microphone"></i>';
+  if (submit && text) { const inp = $('#addInput'); if (inp) inp.value = text; addFromText(text); }
 }
 
 // ---------- Kvitteringer ----------
