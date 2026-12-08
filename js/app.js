@@ -552,7 +552,7 @@ async function receiptDetail(id) {
       ${r.createdByName ? `<dt>Gemt af</dt><dd>${esc(r.createdByName)}</dd>` : ''}
     </dl>
     ${r.note ? `<div class="note">${esc(r.note)}</div>` : ''}
-    <div class="actions"><button class="big-btn ghost small" id="dDel"><i class="ti ti-trash"></i></button><button class="big-btn ghost small" id="dShare"><i class="ti ti-share"></i> Del</button><button class="big-btn violet small" id="dEdit"><i class="ti ti-edit"></i> Ret</button></div>`,
+    <div class="actions"><button class="big-btn ghost small" id="dDel"><i class="ti ti-trash"></i> Slet</button><button class="big-btn ghost small" id="dShare"><i class="ti ti-share"></i> Del</button><button class="big-btn violet small" id="dEdit"><i class="ti ti-edit"></i> Ret</button></div>`,
   async (el, close) => {
     let blob = null;
     $('#dEdit', el).onclick = () => { close(); receiptForm(r); };
