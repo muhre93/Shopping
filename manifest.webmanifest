@@ -1,6 +1,6 @@
 {
-  "name": "Markedsdag – indkøb og kvitteringer",
-  "short_name": "Markedsdag",
+  "name": "Shopping – indkøb og kvitteringer",
+  "short_name": "Shopping",
   "lang": "da",
   "start_url": "./",
   "scope": "./",

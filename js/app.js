@@ -80,7 +80,7 @@ function go(view) {
   $$('.nav-btn').forEach(b => b.classList.toggle('on', b.dataset.view === view));
   const fab = $('#fab');
   fab.classList.toggle('violet', view === 'receipts');
-  fab.innerHTML = view === 'receipts' ? '<i class="ti ti-camera"></i>' : '<i class="ti ti-microphone"></i>';
+  fab.innerHTML = view === 'receipts' ? '<i class="ti ti-plus"></i>' : '<i class="ti ti-microphone"></i>';
   fab.setAttribute('aria-label', view === 'receipts' ? 'Tilføj kvittering' : 'Indtal varer');
   window.scrollTo(0, 0);
   render();
@@ -95,7 +95,7 @@ function render() {
 function renderGate(state) {
   const app = $('#app');
   if (state === 'login') {
-    app.innerHTML = `<div class="login"><p class="hand">Markedsdag</p><p>Jeres fælles indkøbsliste og kvitteringer.</p>
+    app.innerHTML = `<div class="login"><p class="hand">Shopping</p><p>Jeres fælles indkøbsliste og kvitteringer.</p>
       <button class="big-btn violet" id="login"><i class="ti ti-brand-google"></i> Log ind med Google</button></div>`;
     $('#login').onclick = async () => { try { const r = await backend.login(); r.state === 'ready' ? boot() : renderGate(r.state); } catch (e) { toast('Login mislykkedes: ' + (e.code || e.message)); } };
   } else if (state === 'nohousehold') {
@@ -160,6 +160,7 @@ function renderList() {
     }
     const checked = items.filter(i => i.checked).length;
     if (checked) body += `<button class="big-btn ghost" id="moveChecked"><i class="ti ti-check"></i> Flyt ${checked} afkrydsede til købt</button>`;
+    body += `<button class="big-btn ghost small" id="clearList"><i class="ti ti-trash"></i> Slet hele indkøbslisten</button>`;
   } else {
     const its = items.filter(i => i.store === f);
     body += its.length ? groupsHtml(its, f) : `<div class="empty" style="padding:18px"><p>Intet på listen til ${esc(storeName(f))}.</p></div>`;
@@ -167,7 +168,8 @@ function renderList() {
       const any = items.filter(i => i.store === 'any');
       if (any.length) body += `<div class="any-box"><h3><i class="ti ti-map-pin"></i> + ${any.length} fra "Hvilken som helst butik"</h3>${any.sort(byChecked).map(itemHtml).join('')}</div>`;
     }
-    if (its.length) body += `<button class="big-btn" id="buyAll"><i class="ti ti-shopping-cart-check"></i> Alt købt i ${esc(storeName(f))}</button>`;
+    if (its.length) body += `<button class="big-btn" id="buyAll"><i class="ti ti-shopping-cart-check"></i> Alt købt i ${esc(storeName(f))}</button>
+      <button class="big-btn ghost small" id="clearList"><i class="ti ti-trash"></i> Slet listen til ${esc(storeName(f))}</button>`;
   }
 
   const quick = quickItems().filter(q => !items.some(i => norm(i.name) === q.n)).slice(0, 12);
@@ -196,6 +198,7 @@ function renderList() {
   });
   $('#buyAll') && ($('#buyAll').onclick = () => buyAll(f));
   $('#moveChecked') && ($('#moveChecked').onclick = moveChecked);
+  $('#clearList') && ($('#clearList').onclick = () => clearList(f));
 }
 const byChecked = (a, b) => (a.checked - b.checked) || (a.addedAt - b.addedAt);
 function groupsHtml(its, store, compact) {
@@ -358,6 +361,22 @@ function askReceipt(store, trip) {
     $('#rCam', el).onclick = () => { close(); pickFile('camera', f => receiptForm(pre, f)); };
     $('#rFile', el).onclick = () => { close(); pickFile('any', f => receiptForm(pre, f)); };
     $('#rSkip', el).onclick = close;
+  });
+}
+// Slet en hel liste (én butik eller alt) – uden at gemme som købt. Kan fortrydes.
+function clearList(store) {
+  const its = openItems().filter(i => store === 'all' || i.store === store);
+  if (!its.length) return;
+  const what = store === 'all' ? 'hele indkøbslisten' : `listen til ${storeName(store)}`;
+  sheet(`<h2>Slet ${esc(what)}?</h2><p style="margin:0 2px 12px;color:var(--ink-2)">${its.length} ${its.length === 1 ? 'vare' : 'varer'} bliver fjernet hos jer begge. Du kan fortryde lige bagefter.</p>
+    <div class="actions"><button class="big-btn ghost" id="cNo">Annullér</button><button class="big-btn" id="cYes"><i class="ti ti-trash"></i> Slet</button></div>`,
+  (el, close) => {
+    $('#cNo', el).onclick = close;
+    $('#cYes', el).onclick = () => {
+      its.forEach(i => backend.remove('items', i.id));
+      close();
+      toast(`${its.length} ${its.length === 1 ? 'vare' : 'varer'} slettet`, () => its.forEach(i => backend.set('items', i.id, i)), 7000);
+    };
   });
 }
 async function moveChecked() {
@@ -648,7 +667,7 @@ function renderSettings() {
       ${CONFIG.workerUrl ? `<label class="switch">Brug AI til at forstå tekst og tale<input type="checkbox" id="useAi" ${dev.useAi ? 'checked' : ''}></label><div class="note">Teksten sendes til Googles gratis Gemini-model. Slået fra bruges appens egen danske parser.</div>`
         : '<p class="sub">Appens egen danske parser bruges. AI kan slås til senere med en gratis Gemini-nøgle.</p>'}
     </div>
-    <p style="text-align:center;color:var(--ink-3);font-size:12px">Markedsdag · version 1.0 · ${local ? 'lokal' : esc(hh.name || 'husstand')}</p>`;
+    <p style="text-align:center;color:var(--ink-3);font-size:12px">Shopping · version 1.1 · ${local ? 'lokal' : esc(hh.name || 'husstand')}</p>`;
 
   $('#back').onclick = () => go('list');
   $('#logout') && ($('#logout').onclick = () => backend.logout());

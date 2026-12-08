@@ -1,4 +1,4 @@
-# Markedsdag
+# Shopping
 
 Husstandens fælles indkøbsliste og kvitteringsarkiv. Android først, helt gratis (Firebase Spark + Cloudflare Workers, intet betalingskort).
 

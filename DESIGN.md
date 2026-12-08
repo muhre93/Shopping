@@ -1,5 +1,5 @@
-# Design – Markedsdag
-Tema: Markedsdag – blanding af Paper/Notebook (indkøbssedlen) og Soft UI (farvekasser pr. varegruppe), legende og glad
+# Design – Shopping
+Tema: "Markedsdag" – blanding af Paper/Notebook (indkøbssedlen) og Soft UI (farvekasser pr. varegruppe), legende og glad
 Layout: Bottom Navigation – Liste · rund handlingsknap i midten (mikrofon på listen, kamera i kvitteringer) · Kvitteringer. Indstillinger via tandhjul øverst.
 Farver: baggrund #FFF9EF, kort #FFFFFF, tekst #2E2A3A, accent tomat #FF6B4A, sekundær lilla #7C5CFA, klistermærke sol #FFE14D (tekst #5C4600)
 Varegrupper (pastel/dyb): frugt #C9F2D6/#1C6A3A, brød #FFF0B8/#7A5A00, mejeri #CFE6FF/#1C4F86, kød #FFD9E2/#8E2343, frost #D3F3F6/#0F5E66, kolonial #FFE2C7/#8A4511, drikke #E7DEFF/#4B33B0, snacks #FFD6F0/#8C1F68, baby #DDE3FF/#2F3E9E, husholdning #E6F7C2/#4A6510, pleje #CFF5EA/#0E6650, dyr #F5E6D3/#6B4423, andet #EFE9DD/#5A5040
