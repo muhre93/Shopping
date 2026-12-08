@@ -175,7 +175,7 @@ function renderList() {
   const quick = quickItems().filter(q => !items.some(i => norm(i.name) === q.n)).slice(0, 12);
   $('#app').innerHTML = `
     <div class="top"><div style="display:flex;align-items:center;gap:10px;min-width:0"><h1 class="hand">${esc(title)}</h1>${hereSticker}</div>
-      <button class="icon-btn" id="gear" aria-label="Indstillinger"><i class="ti ti-settings"></i></button></div>
+      <div style="display:flex"><button class="icon-btn" id="hist" aria-label="Købt-historik"><i class="ti ti-history"></i></button><button class="icon-btn" id="gear" aria-label="Indstillinger"><i class="ti ti-settings"></i></button></div></div>
     ${S.here && f === S.here.chain ? `<div style="margin:-6px 4px 10px;font-size:13px;color:var(--ink-2)">${esc(S.here.name || storeName(S.here.chain))}${S.here.street ? ', ' + esc(S.here.street) : ''} · <button id="snooze" style="text-decoration:underline;color:var(--ink-2);font-size:13px">ikke nu i dag</button></div>` : ''}
     <div class="chips">
       <button class="chip ${f === 'all' ? 'on' : ''}" data-f="all">Alle <span class="n">${totalOpen}</span></button>
@@ -188,6 +188,7 @@ function renderList() {
     ${body}`;
 
   $('#gear').onclick = () => go('settings');
+  $('#hist').onclick = historySheet;
   $('#snooze') && ($('#snooze').onclick = () => { dev.snooze[S.here.chain] = today(); saveDev(); S.filter = 'all'; toast(`${storeName(S.here.chain)} er sat på pause i dag`); S.here = null; renderList(); });
   $$('.chip[data-f]').forEach(c => c.onclick = () => { S.filter = c.dataset.f; renderList(); });
   $('#pickStore').onclick = pickStoreSheet;
@@ -363,6 +364,50 @@ function askReceipt(store, trip) {
     $('#rSkip', el).onclick = close;
   });
 }
+// Købt-historik: alle indkøbsture ("Alt købt i …")
+function historySheet() {
+  const trips = S.trips;
+  const day = d => new Date(d).toLocaleDateString('da-DK', { weekday: 'short', day: 'numeric', month: 'short' });
+  const html = trips.length ? trips.map(t => {
+    const st = STORE[t.store] || { color: '#999' };
+    const rc = S.receipts.find(r => r.tripId === t.id);
+    return `<button class="rc" data-trip="${t.id}" style="--P:var(--card);--D:var(--ink-2)">
+      <span class="ic" style="background:var(--bg)"><span style="width:14px;height:14px;border-radius:50%;background:${st.color}"></span></span>
+      <span class="t"><b>${esc(storeName(t.store))}</b><span>${day(t.date)} · ${(t.items || []).length} varer${t.byName ? ' · ' + esc(t.byName) : ''}</span></span>
+      ${rc ? '<span class="sticker plain"><i class="ti ti-receipt"></i> Bon</span>' : ''}</button>`;
+  }).join('') : '<div class="empty" style="padding:18px"><i class="ti ti-history"></i><p>Her kommer jeres indkøbsture, når I trykker "Alt købt i …" eller flytter afkrydsede varer til købt.</p></div>';
+  sheet(`<h2>Købt</h2>${html}`, (el, close) => {
+    $$('[data-trip]', el).forEach(b => b.onclick = () => { close(); tripSheet(b.dataset.trip); });
+  });
+}
+function tripSheet(id) {
+  const t = S.trips.find(x => x.id === id); if (!t) return;
+  const rc = S.receipts.find(r => r.tripId === t.id);
+  const its = t.items || [];
+  sheet(`<h2>${esc(storeName(t.store))}</h2>
+    <p style="margin:-4px 2px 10px;color:var(--ink-2)">${new Date(t.date).toLocaleString('da-DK', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}${t.byName ? ' · ' + esc(t.byName) : ''}</p>
+    <div class="card" style="padding:4px 12px">${its.map((i, n) => `<div class="list-row"><span class="tag" style="${catVars(i.category)}"><i class="ti ${(CAT[i.category] || CAT.andet).icon}"></i></span><span class="grow">${qtyLabel(i) ? esc(qtyLabel(i)) + ' ' : ''}${esc(i.name)}</span><button class="icon-btn" data-again="${n}" aria-label="Læg ${esc(i.name)} på listen igen"><i class="ti ti-plus"></i></button></div>`).join('')}</div>
+    <button class="big-btn violet small" id="tAll"><i class="ti ti-repeat"></i> Læg alle på listen igen</button>
+    ${rc ? '<button class="big-btn ghost small" id="tRc"><i class="ti ti-receipt"></i> Se bonen</button>' : '<button class="big-btn ghost small" id="tAddRc"><i class="ti ti-camera"></i> Tilføj bon</button>'}
+    <div class="actions"><button class="big-btn ghost small" id="tBack">Tilbage</button><button class="big-btn ghost small" id="tDel"><i class="ti ti-trash"></i> Slet tur</button></div>`,
+  (el, close) => {
+    const again = list => {
+      list.forEach(i => backend.set('items', newId(), { name: i.name, qty: i.qty ?? null, unit: i.unit ?? null, store: i.from || t.store, category: i.category || guessCategory(i.name), checked: false, addedBy: me().uid, addedByName: firstName(), addedAt: Date.now() }));
+      toast(`${list.length === 1 ? list[0].name + ' er' : list.length + ' varer er'} lagt på listen igen`);
+    };
+    $$('[data-again]', el).forEach(b => b.onclick = () => { again([its[+b.dataset.again]]); b.style.visibility = 'hidden'; });
+    $('#tAll', el).onclick = () => { again(its); close(); };
+    $('#tBack', el).onclick = () => { close(); historySheet(); };
+    $('#tRc', el) && ($('#tRc', el).onclick = () => { close(); receiptDetail(rc.id); });
+    $('#tAddRc', el) && ($('#tAddRc', el).onclick = () => { close(); askReceipt(t.store, t); });
+    let armed = false;
+    $('#tDel', el).onclick = () => {
+      if (!armed) { armed = true; $('#tDel', el).textContent = 'Tryk igen for at slette'; return; }
+      backend.remove('trips', t.id); close(); toast('Turen er slettet', () => backend.set('trips', t.id, t));
+    };
+  });
+}
+
 // Slet en hel liste (én butik eller alt) – uden at gemme som købt. Kan fortrydes.
 function clearList(store) {
   const its = openItems().filter(i => store === 'all' || i.store === store);
