@@ -1,0 +1,699 @@
+import { CONFIG } from './config.js';
+import { STORES, STORE, storeName, CATEGORIES, CAT, DEFAULT_ORDER, guessCategory, RECEIPT_CATS_DEFAULT, receiptStyle } from './catalog.js';
+import { smartParse } from './parser.js';
+import { backend, subscribe, newId, getDoc } from './data.js';
+import { detectCurrentStore } from './geo.js';
+import { prepareFile, toChunks, dataUrlToBlob } from './files.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = s => String(s || '').toLowerCase().replace(/[^a-zæøå0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+const kr = n => (n == null || n === '' || isNaN(n) ? '' : new Intl.NumberFormat('da-DK', { maximumFractionDigits: 2 }).format(n) + ' kr');
+const today = () => new Date().toISOString().slice(0, 10);
+const fmtDate = d => (d ? new Date(d).toLocaleDateString('da-DK', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+
+// ---------- Tilstand ----------
+const S = { view: 'list', filter: 'all', here: null, items: [], trips: [], receipts: [], settings: {}, rcFilter: 'garanti', rcSearch: '', listening: false, lastSource: '' };
+const DEV_KEY = 'md_device';
+const dev = Object.assign({ autoNearest: true, radius: 150, dwell: 120, useAi: true, snooze: {}, notifyWarranty: true }, JSON.parse(localStorage.getItem(DEV_KEY) || '{}'));
+const saveDev = () => localStorage.setItem(DEV_KEY, JSON.stringify(dev));
+const me = () => backend.user || { uid: 'local', name: 'Mig' };
+const firstName = () => (me().name || '').split(/[ @]/)[0];
+const catOrder = store => {
+  const o = S.settings.categoryOrder?.[store];
+  return o ? [...o, ...DEFAULT_ORDER.filter(k => !o.includes(k))] : DEFAULT_ORDER;
+};
+const receiptCats = () => S.settings.receiptCats || RECEIPT_CATS_DEFAULT;
+const isSnoozed = key => dev.snooze[key] === today();
+
+// ---------- Små UI-hjælpere ----------
+let toastTimer;
+function toast(msg, undo, ms = 5000) {
+  $('.toast')?.remove();
+  clearTimeout(toastTimer);
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button>Fortryd</button>' : ''}`;
+  if (undo) t.querySelector('button').onclick = () => { t.remove(); undo(); };
+  document.body.appendChild(t);
+  toastTimer = setTimeout(() => t.remove(), ms);
+}
+function sheet(html, mount) {
+  const bg = document.createElement('div');
+  bg.className = 'sheet-bg';
+  bg.innerHTML = `<div class="sheet" role="dialog"><div class="grab"></div>${html}</div>`;
+  const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = e => e.key === 'Escape' && close();
+  bg.addEventListener('click', e => { if (e.target === bg) close(); });
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(bg);
+  mount?.(bg.querySelector('.sheet'), close);
+  return close;
+}
+const qtyLabel = it => (it.qty ? `${String(it.qty).replace('.', ',')}${it.unit ? ' ' + it.unit : it.qty > 1 ? '×' : ''}` : (it.unit || ''));
+const catVars = key => { const c = CAT[key] || CAT.andet; return `--P:${c.P};--D:${c.D}`; };
+
+// ---------- Opstart ----------
+async function start() {
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  let r;
+  try { r = await backend.init(); }
+  catch (e) { console.error(e); return renderFatal(e); }
+  if (r.state !== 'ready') return renderGate(r.state);
+  boot();
+}
+function boot() {
+  $('#nav').classList.remove('hidden');
+  subscribe('items', a => { S.items = a; if (S.view === 'list') renderList(); });
+  subscribe('trips', a => { S.trips = a.sort((x, y) => y.date - x.date); if (S.view === 'list') renderList(); });
+  subscribe('receipts', a => { S.receipts = a; updateBadges(); if (S.view === 'receipts') renderReceipts(); });
+  subscribe('settings', a => { S.settings = a.find(x => x.id === 'main') || {}; render(); });
+  $$('.nav-btn').forEach(b => b.onclick = () => go(b.dataset.view));
+  $('#fab').onclick = onFab;
+  if (location.hash === '#kvitteringer') go('receipts'); else render();
+  if (dev.autoNearest) findHere(false);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && dev.autoNearest) findHere(false); });
+}
+function go(view) {
+  S.view = view;
+  $$('.nav-btn').forEach(b => b.classList.toggle('on', b.dataset.view === view));
+  const fab = $('#fab');
+  fab.classList.toggle('violet', view === 'receipts');
+  fab.innerHTML = view === 'receipts' ? '<i class="ti ti-camera"></i>' : '<i class="ti ti-microphone"></i>';
+  fab.setAttribute('aria-label', view === 'receipts' ? 'Tilføj kvittering' : 'Indtal varer');
+  window.scrollTo(0, 0);
+  render();
+}
+function render() {
+  if (S.view === 'list') renderList();
+  else if (S.view === 'receipts') renderReceipts();
+  else if (S.view === 'settings') renderSettings();
+}
+
+// ---------- Login / husstand ----------
+function renderGate(state) {
+  const app = $('#app');
+  if (state === 'login') {
+    app.innerHTML = `<div class="login"><p class="hand">Markedsdag</p><p>Jeres fælles indkøbsliste og kvitteringer.</p>
+      <button class="big-btn violet" id="login"><i class="ti ti-brand-google"></i> Log ind med Google</button></div>`;
+    $('#login').onclick = async () => { try { const r = await backend.login(); r.state === 'ready' ? boot() : renderGate(r.state); } catch (e) { toast('Login mislykkedes: ' + (e.code || e.message)); } };
+  } else if (state === 'nohousehold') {
+    app.innerHTML = `<div class="login"><p class="hand">Hej ${esc(firstName())}</p>
+      <p>Du er ikke med i en husstand endnu.</p>
+      <button class="big-btn" id="create"><i class="ti ti-home-plus"></i> Opret ny husstand</button>
+      <div class="note" style="text-align:left">Skal du med i en husstand, der allerede findes? Bed den anden om at tilføje <b>${esc(me().email)}</b> under Indstillinger → Husstand, og tryk så "Prøv igen".</div>
+      <button class="big-btn ghost" id="retry"><i class="ti ti-refresh"></i> Prøv igen</button>
+      <button class="big-btn ghost small" id="out">Log ud</button></div>`;
+    $('#create').onclick = async () => { const r = await backend.createHousehold(); r.state === 'ready' ? boot() : renderGate(r.state); };
+    $('#retry').onclick = () => location.reload();
+    $('#out').onclick = () => backend.logout();
+  }
+}
+function renderFatal(e) {
+  $('#app').innerHTML = `<div class="empty"><i class="ti ti-plug-connected-x"></i><p class="hand">Hov</p><p>Appen kunne ikke starte: ${esc(e.message)}</p><button class="big-btn ghost" onclick="location.reload()">Prøv igen</button></div>`;
+}
+
+// ---------- Nærmeste butik ----------
+async function findHere(manual) {
+  try {
+    const r = await detectCurrentStore(dev.radius);
+    if (r.store && !isSnoozed(r.store.chain)) {
+      const changed = S.here?.id !== r.store.id;
+      S.here = r.store;
+      if (changed || manual) S.filter = r.store.chain;
+    } else S.here = r.store && manual ? r.store : null;
+    if (S.view === 'list') renderList();
+    return r;
+  } catch (e) {
+    if (manual) throw e;
+  }
+}
+
+// ---------- Indkøbsliste ----------
+function openItems() { return S.items.filter(i => !i.bought); }
+function countFor(store) { return openItems().filter(i => i.store === store && !i.checked).length; }
+
+function renderList() {
+  const items = openItems();
+  const f = S.filter;
+  const storesWithItems = [...new Set(items.map(i => i.store))];
+  let chipStores = STORES.filter(s => s.key !== 'any' && (storesWithItems.includes(s.key) || s.key === f || s.key === S.here?.chain));
+  chipStores.sort((a, b) => (b.key === S.here?.chain) - (a.key === S.here?.chain) || countFor(b.key) - countFor(a.key));
+  if (storesWithItems.includes('any') || f === 'any') chipStores.push(STORE.any);
+  const totalOpen = items.filter(i => !i.checked).length;
+  const title = f === 'all' ? 'Indkøbsliste' : storeName(f);
+  const hereSticker = S.here && f === S.here.chain
+    ? `<span class="sticker" title="${esc(S.here.name)}">Du er her</span>` : '';
+  const placeholder = f === 'all' || f === 'any' ? 'Fx 2 l mælk og rugbrød til Netto' : `Fx mælk og æg (lander i ${storeName(f)})`;
+
+  let body = '';
+  if (!items.length) {
+    body = `<div class="empty"><i class="ti ti-basket"></i><p class="hand">Listen er tom</p><p>Skriv eller indtal, hvad I mangler. Fx "kylling og bleer i Rema 1000".</p></div>`;
+  } else if (f === 'all') {
+    const order = [...storesWithItems].sort((a, b) => (a === 'any') - (b === 'any') || (b === S.here?.chain) - (a === S.here?.chain) || countFor(b) - countFor(a));
+    for (const st of order) {
+      const its = items.filter(i => i.store === st);
+      const s = STORE[st] || { color: '#999' };
+      body += `<div class="store-head"><span class="dot" style="background:${s.color}"></span>${esc(storeName(st))}<span class="cnt">${countFor(st)}</span></div>`;
+      body += groupsHtml(its, st, true);
+    }
+    const checked = items.filter(i => i.checked).length;
+    if (checked) body += `<button class="big-btn ghost" id="moveChecked"><i class="ti ti-check"></i> Flyt ${checked} afkrydsede til købt</button>`;
+  } else {
+    const its = items.filter(i => i.store === f);
+    body += its.length ? groupsHtml(its, f) : `<div class="empty" style="padding:18px"><p>Intet på listen til ${esc(storeName(f))}.</p></div>`;
+    if (f !== 'any') {
+      const any = items.filter(i => i.store === 'any');
+      if (any.length) body += `<div class="any-box"><h3><i class="ti ti-map-pin"></i> + ${any.length} fra "Hvilken som helst butik"</h3>${any.sort(byChecked).map(itemHtml).join('')}</div>`;
+    }
+    if (its.length) body += `<button class="big-btn" id="buyAll"><i class="ti ti-shopping-cart-check"></i> Alt købt i ${esc(storeName(f))}</button>`;
+  }
+
+  const quick = quickItems().filter(q => !items.some(i => norm(i.name) === q.n)).slice(0, 12);
+  $('#app').innerHTML = `
+    <div class="top"><div style="display:flex;align-items:center;gap:10px;min-width:0"><h1 class="hand">${esc(title)}</h1>${hereSticker}</div>
+      <button class="icon-btn" id="gear" aria-label="Indstillinger"><i class="ti ti-settings"></i></button></div>
+    ${S.here && f === S.here.chain ? `<div style="margin:-6px 4px 10px;font-size:13px;color:var(--ink-2)">${esc(S.here.name || storeName(S.here.chain))}${S.here.street ? ', ' + esc(S.here.street) : ''} · <button id="snooze" style="text-decoration:underline;color:var(--ink-2);font-size:13px">ikke nu i dag</button></div>` : ''}
+    <div class="chips">
+      <button class="chip ${f === 'all' ? 'on' : ''}" data-f="all">Alle <span class="n">${totalOpen}</span></button>
+      ${chipStores.map(s => `<button class="chip ${f === s.key ? 'on' : ''}" data-f="${s.key}"><span class="dot" style="background:${s.color}"></span>${esc(s.short || s.name)} <span class="n">${countFor(s.key)}</span></button>`).join('')}
+      <button class="chip" id="pickStore" aria-label="Vælg butik"><i class="ti ti-plus"></i></button>
+    </div>
+    <form class="adder" id="adder"><input id="addInput" autocomplete="off" enterkeyhint="send" placeholder="${esc(placeholder)}"><button class="go" aria-label="Tilføj"><i class="ti ti-arrow-up"></i></button></form>
+    ${S.lastSource ? `<div class="parse-hint">${S.lastSource}</div>` : ''}
+    ${quick.length ? `<div class="quick">${quick.map(q => `<button data-q="${esc(q.n)}">+ ${esc(q.name)}</button>`).join('')}</div>` : ''}
+    ${body}`;
+
+  $('#gear').onclick = () => go('settings');
+  $('#snooze') && ($('#snooze').onclick = () => { dev.snooze[S.here.chain] = today(); saveDev(); S.filter = 'all'; toast(`${storeName(S.here.chain)} er sat på pause i dag`); S.here = null; renderList(); });
+  $$('.chip[data-f]').forEach(c => c.onclick = () => { S.filter = c.dataset.f; renderList(); });
+  $('#pickStore').onclick = pickStoreSheet;
+  $('#adder').onsubmit = e => { e.preventDefault(); const v = $('#addInput').value.trim(); if (v) addFromText(v); };
+  $$('.quick button').forEach(b => b.onclick = () => addQuick(b.dataset.q));
+  $$('.item').forEach(el => {
+    el.onclick = e => { if (e.target.closest('.more')) return editItem(el.dataset.id); toggle(el.dataset.id); };
+  });
+  $('#buyAll') && ($('#buyAll').onclick = () => buyAll(f));
+  $('#moveChecked') && ($('#moveChecked').onclick = moveChecked);
+}
+const byChecked = (a, b) => (a.checked - b.checked) || (a.addedAt - b.addedAt);
+function groupsHtml(its, store, compact) {
+  const order = catOrder(store);
+  const groups = {};
+  its.forEach(i => (groups[CAT[i.category] ? i.category : 'andet'] ||= []).push(i));
+  return order.filter(k => groups[k]).map(k => {
+    const c = CAT[k];
+    return `<div class="group" style="${catVars(k)}"><h3><i class="ti ${c.icon}"></i>${esc(c.name)}</h3>${groups[k].sort(byChecked).map(itemHtml).join('')}</div>`;
+  }).join('');
+}
+function itemHtml(i) {
+  const q = qtyLabel(i);
+  const who = i.checked && i.checkedByName && i.checkedBy !== me().uid ? `<span class="who">· ${esc(i.checkedByName)}</span>` : '';
+  return `<div class="item ${i.checked ? 'done' : ''}" data-id="${i.id}" role="checkbox" aria-checked="${!!i.checked}" tabindex="0">
+    <span class="cb">${i.checked ? '<i class="ti ti-check"></i>' : ''}</span>
+    <span class="txt">${q ? `<span class="q">${esc(q)}</span>` : ''}${esc(i.name)}${who}${i.note ? `<span class="meta">${esc(i.note)}</span>` : ''}</span>
+    <button class="more" aria-label="Rediger ${esc(i.name)}"><i class="ti ti-dots"></i></button></div>`;
+}
+
+function toggle(id) {
+  const it = getDoc('items', id); if (!it) return;
+  const checked = !it.checked;
+  backend.update('items', id, { checked, checkedBy: checked ? me().uid : null, checkedByName: checked ? firstName() : null, checkedAt: checked ? Date.now() : null });
+  if (navigator.vibrate) navigator.vibrate(12);
+}
+
+async function addFromText(text) {
+  const input = $('#addInput');
+  if (input) input.disabled = true;
+  const defaultStore = S.filter === 'all' ? 'any' : S.filter;
+  const r = await smartParse(text, { defaultStore, workerUrl: CONFIG.workerUrl, useAi: dev.useAi });
+  if (input) input.disabled = false;
+  const adds = r.actions.filter(a => a.type === 'add');
+  const created = [], merged = [];
+  for (const a of r.actions) {
+    if (a.type === 'buyAll') { S.lastSource = ''; return buyAll(a.store); }
+    if (a.type === 'remove') {
+      const hit = openItems().filter(i => norm(i.name).startsWith(norm(a.name)) && (!a.store || i.store === a.store));
+      hit.forEach(i => backend.remove('items', i.id));
+      if (hit.length) toast(`Fjernet: ${hit.map(i => i.name).join(', ')}`, () => hit.forEach(i => backend.set('items', i.id, i)));
+      else toast(`Fandt ikke "${a.name}" på listen`);
+    }
+  }
+  for (const a of adds) {
+    const ex = openItems().find(i => !i.checked && i.store === a.store && norm(i.name) === norm(a.name));
+    if (ex && (ex.unit || null) === (a.unit || null)) {
+      const before = { qty: ex.qty ?? null };
+      await backend.update('items', ex.id, { qty: (ex.qty || 1) + (a.qty || 1) });
+      merged.push({ id: ex.id, before });
+    } else {
+      const id = newId();
+      await backend.set('items', id, { name: a.name, qty: a.qty ?? null, unit: a.unit ?? null, store: a.store, category: a.category || guessCategory(a.name),
+        checked: false, addedBy: me().uid, addedByName: firstName(), addedAt: Date.now() });
+      created.push(id);
+    }
+  }
+  if (adds.length) {
+    const stores = [...new Set(adds.map(a => a.store))];
+    S.lastSource = `${r.source === 'ai' ? '<i class="ti ti-sparkles"></i> AI' : 'Forstået'}: ${adds.map(a => `${esc(a.name)} → ${esc(storeName(a.store))}`).join(' · ')}`;
+    if (S.filter !== 'all' && stores.length === 1 && stores[0] !== S.filter && S.filter !== 'any') S.filter = stores[0];
+    renderList();
+    toast(`${adds.length} ${adds.length === 1 ? 'vare' : 'varer'} tilføjet`, () => {
+      created.forEach(id => backend.remove('items', id));
+      merged.forEach(m => backend.update('items', m.id, m.before));
+    });
+    $('#addInput')?.focus();
+  } else if (!r.actions.length) toast('Jeg fandt ingen varer i den sætning');
+}
+
+function quickItems() {
+  const hidden = S.settings.hiddenQuick || [];
+  const m = new Map();
+  S.trips.slice(0, 40).forEach((t, ti) => (t.items || []).forEach(i => {
+    const n = norm(i.name); if (!n || hidden.includes(n)) return;
+    const cur = m.get(n) || { n, name: i.name, count: 0, store: t.store, category: i.category, last: ti };
+    cur.count++; m.set(n, cur);
+  }));
+  return [...m.values()].filter(x => x.count >= 2).sort((a, b) => b.count - a.count || a.last - b.last);
+}
+async function addQuick(n) {
+  const q = quickItems().find(x => x.n === n); if (!q) return;
+  const store = S.filter === 'all' ? q.store : S.filter;
+  const id = newId();
+  await backend.set('items', id, { name: q.name, qty: null, unit: null, store, category: q.category || guessCategory(q.name), checked: false, addedBy: me().uid, addedByName: firstName(), addedAt: Date.now() });
+  toast(`${q.name} → ${storeName(store)}`, () => backend.remove('items', id), 3000);
+}
+
+function pickStoreSheet() {
+  sheet(`<h2>Vælg butik</h2><div class="seg">${STORES.map(s => `<button data-k="${s.key}"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${s.color};margin-right:6px"></span>${esc(s.name)}</button>`).join('')}</div>`,
+    (el, close) => $$('button[data-k]', el).forEach(b => b.onclick = () => { S.filter = b.dataset.k; close(); renderList(); }));
+}
+
+function editItem(id) {
+  const it = getDoc('items', id); if (!it) return;
+  sheet(`<h2>Ret vare</h2>
+    <label>Vare</label><input id="eName" value="${esc(it.name)}">
+    <div class="row2"><div><label>Antal</label><input id="eQty" inputmode="decimal" value="${it.qty ?? ''}"></div>
+    <div><label>Enhed</label><input id="eUnit" value="${esc(it.unit || '')}" placeholder="l, kg, pk…"></div></div>
+    <label>Butik</label><select id="eStore">${STORES.map(s => `<option value="${s.key}" ${s.key === it.store ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+    <label>Varegruppe</label><select id="eCat">${CATEGORIES.map(c => `<option value="${c.key}" ${c.key === it.category ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+    <label>Note</label><input id="eNote" value="${esc(it.note || '')}" placeholder="Fx økologisk, det store glas">
+    ${it.addedByName ? `<p style="font-size:12px;color:var(--ink-3);margin:10px 2px 0">Tilføjet af ${esc(it.addedByName)} ${fmtDate(it.addedAt)}</p>` : ''}
+    <div class="actions"><button class="big-btn ghost" id="eDel"><i class="ti ti-trash"></i> Slet</button><button class="big-btn violet" id="eSave">Gem</button></div>`,
+  (el, close) => {
+    $('#eSave', el).onclick = () => {
+      const qty = parseFloat(($('#eQty', el).value || '').replace(',', '.'));
+      backend.update('items', id, { name: $('#eName', el).value.trim() || it.name, qty: isNaN(qty) ? null : qty, unit: $('#eUnit', el).value.trim() || null,
+        store: $('#eStore', el).value, category: $('#eCat', el).value, note: $('#eNote', el).value.trim() || null });
+      close();
+    };
+    $('#eDel', el).onclick = () => { backend.remove('items', id); close(); toast(`${it.name} slettet`, () => backend.set('items', id, it)); };
+  });
+}
+
+// "Alt købt i Meny": varer flyttes til en indkøbstur (historik) – kan fortrydes
+async function buyAll(store) {
+  const its = openItems().filter(i => i.store === store);
+  if (!its.length) return toast(`Der er intet på listen til ${storeName(store)}`);
+  const trip = await saveTrip(store, its);
+  toast(`Alt købt i ${storeName(store)}`, () => undoTrip(trip, its), 6000);
+  const any = store !== 'any' ? openItems().filter(i => i.store === 'any') : [];
+  if (any.length) askAnyItems(store, any, trip);
+  else askReceipt(store, trip);
+}
+async function saveTrip(store, its) {
+  const trip = { id: newId(), store, date: Date.now(), by: me().uid, byName: firstName(),
+    items: its.map(i => ({ name: i.name, qty: i.qty ?? null, unit: i.unit ?? null, category: i.category, from: i.store })) };
+  await backend.set('trips', trip.id, trip);
+  its.forEach(i => backend.remove('items', i.id));
+  return trip;
+}
+function undoTrip(trip, its) {
+  its.forEach(i => backend.set('items', i.id, i));
+  backend.remove('trips', trip.id);
+}
+function askAnyItems(store, any, trip) {
+  sheet(`<h2>Tog du også dem her?</h2><p style="margin:0 2px 10px;color:var(--ink-2)">Varer fra "Hvilken som helst butik"</p>
+    <div class="card" style="padding:6px 12px">${any.map(i => `<label class="switch" style="margin:0;color:var(--ink);font-size:16px"><span>${esc(qtyLabel(i) ? qtyLabel(i) + ' ' : '')}${esc(i.name)}</span><input type="checkbox" value="${i.id}" ${i.checked ? 'checked' : ''}></label>`).join('')}</div>
+    <div class="actions"><button class="big-btn ghost" id="aNo">Nej</button><button class="big-btn" id="aYes">Ja, de valgte</button></div>`,
+  (el, close) => {
+    $('#aYes', el).onclick = async () => {
+      const ids = $$('input:checked', el).map(x => x.value);
+      const picked = any.filter(i => ids.includes(i.id));
+      if (picked.length) {
+        await backend.update('trips', trip.id, { items: [...trip.items, ...picked.map(i => ({ name: i.name, qty: i.qty ?? null, unit: i.unit ?? null, category: i.category, from: 'any' }))] });
+        picked.forEach(i => backend.remove('items', i.id));
+      }
+      close(); askReceipt(store, trip);
+    };
+    $('#aNo', el).onclick = () => { close(); askReceipt(store, trip); };
+  });
+}
+function askReceipt(store, trip) {
+  sheet(`<h2>Tag billede af bonen?</h2><p style="margin:0 2px 12px;color:var(--ink-2)">Så ligger den under Kvitteringer, knyttet til turen i ${esc(storeName(store))}.</p>
+    <div class="file-pick"><button class="big-btn violet" id="rCam"><i class="ti ti-camera"></i> Tag billede</button><button class="big-btn ghost" id="rFile"><i class="ti ti-file-upload"></i> Vælg fil</button></div>
+    <button class="big-btn ghost small" id="rSkip" style="margin-top:10px">Ikke nu</button>`,
+  (el, close) => {
+    const pre = { title: `Indkøb ${storeName(store)}`, store: store === 'any' ? '' : storeName(store), category: 'Dagligvarer', warrantyMonths: 0, date: today(), tripId: trip.id };
+    $('#rCam', el).onclick = () => { close(); pickFile('camera', f => receiptForm(pre, f)); };
+    $('#rFile', el).onclick = () => { close(); pickFile('any', f => receiptForm(pre, f)); };
+    $('#rSkip', el).onclick = close;
+  });
+}
+async function moveChecked() {
+  const checked = openItems().filter(i => i.checked);
+  const byStore = {};
+  checked.forEach(i => (byStore[i.store] ||= []).push(i));
+  const trips = [];
+  for (const [st, its] of Object.entries(byStore)) trips.push([await saveTrip(st, its), its]);
+  toast(`${checked.length} varer flyttet til købt`, () => trips.forEach(([t, its]) => undoTrip(t, its)));
+}
+
+// ---------- Tale ----------
+let rec;
+function onFab() {
+  if (S.view === 'receipts') return receiptForm({});
+  if (S.view !== 'list') go('list');
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { $('#addInput')?.focus(); return toast('Brug mikrofonen på tastaturet til at indtale'); }
+  if (S.listening) { rec?.stop(); return; }
+  rec = new SR();
+  rec.lang = 'da-DK'; rec.interimResults = true; rec.continuous = false;
+  let finalText = '';
+  rec.onresult = e => {
+    let t = '';
+    for (const r of e.results) { t += r[0].transcript; if (r.isFinal) finalText = t; }
+    const inp = $('#addInput'); if (inp) inp.value = t;
+  };
+  rec.onerror = e => { if (e.error === 'not-allowed') toast('Giv appen lov til at bruge mikrofonen'); else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Talegenkendelse fejlede – prøv tastaturets mikrofon'); };
+  rec.onend = () => {
+    S.listening = false; $('#fab').classList.remove('listening');
+    const text = (finalText || $('#addInput')?.value || '').trim();
+    if (text) addFromText(text);
+  };
+  S.listening = true; $('#fab').classList.add('listening');
+  try { rec.start(); } catch { S.listening = false; $('#fab').classList.remove('listening'); }
+}
+
+// ---------- Kvitteringer ----------
+function warrantyUntil(r) {
+  if (!r.warrantyMonths || !r.date) return null;
+  const d = new Date(r.date); d.setMonth(d.getMonth() + Number(r.warrantyMonths)); return d;
+}
+function daysLeft(r) { const u = warrantyUntil(r); return u ? Math.ceil((u - new Date(today())) / 864e5) : null; }
+function warrantyBadge(r) {
+  const d = daysLeft(r);
+  if (d == null) return '';
+  if (d < 0) return `<span class="sticker plain">Udløbet</span>`;
+  if (d <= 45) return `<span class="sticker coral">${d} ${d === 1 ? 'dag' : 'dage'} tilbage</span>`;
+  const months = Math.floor(d / 30.44), y = Math.floor(months / 12), m = months % 12;
+  return `<span class="sticker plain">${y ? y + ' år' : ''}${y && m ? ' ' : ''}${m ? m + ' md.' : ''}</span>`;
+}
+function updateBadges() {
+  const n = S.receipts.filter(r => { const d = daysLeft(r); return d != null && d >= 0 && d <= 30; }).length;
+  const b = $('#rcBadge'); if (!b) return;
+  b.textContent = n; b.classList.toggle('hidden', !n || !dev.notifyWarranty);
+}
+function renderReceipts() {
+  const q = norm(S.rcSearch);
+  let list = S.receipts.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const f = S.rcFilter;
+  if (f === 'garanti') list = list.filter(r => (daysLeft(r) ?? -1) >= 0).sort((a, b) => daysLeft(a) - daysLeft(b));
+  else if (f === 'snart') list = list.filter(r => { const d = daysLeft(r); return d != null && d >= 0 && d <= 60; }).sort((a, b) => daysLeft(a) - daysLeft(b));
+  else if (f !== 'alle') list = list.filter(r => r.category === f);
+  if (q) list = S.receipts.filter(r => norm([r.title, r.store, r.note, r.serial, r.category].join(' ')).includes(q));
+
+  const month = today().slice(0, 7);
+  const groceries = S.receipts.filter(r => r.category === 'Dagligvarer' && (r.date || '').startsWith(month)).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const onW = S.receipts.filter(r => (daysLeft(r) ?? -1) >= 0).length;
+  const monthName = new Date().toLocaleDateString('da-DK', { month: 'long' });
+  const filters = [['garanti', 'På garanti'], ['snart', 'Udløber snart'], ['alle', 'Alle'], ...receiptCats().map(c => [c, c])];
+
+  $('#app').innerHTML = `
+    <div class="top"><h1 class="hand">Kvitteringer</h1><button class="icon-btn" id="gear" aria-label="Indstillinger"><i class="ti ti-settings"></i></button></div>
+    <div class="stat"><div><b>${groceries ? kr(Math.round(groceries)) : '–'}</b><span>Dagligvarer i ${monthName}</span></div><div><b>${onW}</b><span>På garanti</span></div></div>
+    <input class="search" id="rcSearch" type="search" placeholder="Søg: støvsuger, Bilka, serienummer…" value="${esc(S.rcSearch)}">
+    <div class="chips">${filters.map(([k, l]) => `<button class="chip ${f === k && !q ? 'on' : ''}" data-rf="${esc(k)}">${esc(l)}</button>`).join('')}</div>
+    ${list.length ? list.map(rcHtml).join('') : `<div class="empty"><i class="ti ti-receipt"></i><p class="hand">${q ? 'Ingen fund' : f === 'garanti' ? 'Intet på garanti' : 'Ingen kvitteringer'}</p><p>${q ? 'Prøv et andet ord.' : 'Tryk på kameraet for at tilføje en kvittering.'}</p></div>`}`;
+
+  $('#gear').onclick = () => go('settings');
+  const s = $('#rcSearch');
+  s.oninput = () => { S.rcSearch = s.value; const pos = s.selectionStart; renderReceipts(); const n = $('#rcSearch'); n.focus(); n.setSelectionRange(pos, pos); };
+  $$('.chip[data-rf]').forEach(c => c.onclick = () => { S.rcFilter = c.dataset.rf; S.rcSearch = ''; renderReceipts(); });
+  $$('.rc').forEach(el => el.onclick = () => receiptDetail(el.dataset.id));
+}
+function rcHtml(r) {
+  const st = receiptStyle(r.category);
+  return `<button class="rc" data-id="${r.id}" style="--P:${st.P};--D:${st.D}">
+    <span class="ic">${r.thumb ? `<img src="${r.thumb}" alt="">` : `<i class="ti ${r.file?.type === 'pdf' ? 'ti-file-type-pdf' : st.icon}"></i>`}</span>
+    <span class="t"><b>${esc(r.title)}</b><span>${esc([r.store, fmtDate(r.date), kr(r.amount)].filter(Boolean).join(' · '))}</span></span>
+    ${warrantyBadge(r)}</button>`;
+}
+
+let pickCb;
+function pickFile(kind, cb) {
+  pickCb = cb;
+  const inp = kind === 'camera' ? $('#fileCamera') : $('#fileAny');
+  inp.value = '';
+  inp.onchange = () => { const f = inp.files[0]; if (f && pickCb) pickCb(f); };
+  inp.click();
+}
+
+function receiptForm(r = {}, initialFile = null) {
+  const isNew = !r.id;
+  let prepared = null;
+  const cats = receiptCats();
+  const wOpts = [[0, 'Ingen'], [24, '2 år'], [36, '3 år'], [60, '5 år']];
+  let wm = r.warrantyMonths ?? (r.category === 'Dagligvarer' ? 0 : 24);
+  let cat = r.category || 'Andet';
+  const close = sheet(`<h2>${isNew ? 'Ny kvittering' : 'Ret kvittering'}</h2>
+    <div id="fileBox"></div>
+    <label>Hvad *</label><input id="rTitle" value="${esc(r.title || '')}" placeholder="Fx Robotplæneklipper">
+    <div class="row2"><div><label>Butik</label><input id="rStore" value="${esc(r.store || '')}" placeholder="Fx Elgiganten"></div>
+    <div><label>Beløb (kr)</label><input id="rAmount" inputmode="decimal" value="${r.amount ?? ''}" placeholder="0"></div></div>
+    <label>Dato *</label><input id="rDate" type="date" value="${esc(r.date || today())}">
+    <label>Kategori</label><div class="seg" id="rCat">${cats.map(c => `<button type="button" data-c="${esc(c)}" class="${c === cat ? 'on' : ''}">${esc(c)}</button>`).join('')}</div>
+    <label>Garanti / reklamationsret</label><div class="seg" id="rW">${wOpts.map(([m, l]) => `<button type="button" data-m="${m}" class="${m === wm ? 'on' : ''}">${l}</button>`).join('')}<button type="button" data-m="x" class="${!wOpts.some(o => o[0] === wm) ? 'on' : ''}">Andet</button></div>
+    <div id="wCustom" class="${wOpts.some(o => o[0] === wm) ? 'hidden' : ''}"><label>Antal måneder</label><input id="rWm" inputmode="numeric" value="${wOpts.some(o => o[0] === wm) ? '' : wm}"></div>
+    <label>Serienummer</label><input id="rSerial" value="${esc(r.serial || '')}" placeholder="Valgfrit">
+    <label>Note</label><textarea id="rNote" rows="2" placeholder="Fx købt med 3 års Elgiganten-garanti">${esc(r.note || '')}</textarea>
+    <p id="rErr" style="color:var(--danger);font-weight:700;font-size:14px;margin:10px 2px 0"></p>
+    <div class="actions"><button class="big-btn ghost" id="rCancel">Annullér</button><button class="big-btn violet" id="rSave">Gem</button></div>`,
+  (el, closeSheet) => {
+    const fileBox = $('#fileBox', el);
+    const showPick = () => {
+      fileBox.innerHTML = `<div class="file-pick"><button class="big-btn violet small" id="fCam"><i class="ti ti-camera"></i> Tag billede</button><button class="big-btn ghost small" id="fAny"><i class="ti ti-file-upload"></i> Billede/PDF</button></div>${r.file ? '<p style="font-size:13px;color:var(--ink-2);margin:6px 2px 0">Vælg kun en fil, hvis du vil erstatte den gemte.</p>' : ''}`;
+      $('#fCam', el).onclick = () => pickFile('camera', handle);
+      $('#fAny', el).onclick = () => pickFile('any', handle);
+    };
+    const handle = async f => {
+      fileBox.innerHTML = '<div class="file-ok"><i class="ti ti-loader-2"></i> Gør filen klar…</div>';
+      try {
+        prepared = await prepareFile(f);
+        fileBox.innerHTML = `<div class="file-ok">${prepared.thumb ? `<img src="${prepared.thumb}" alt="">` : '<i class="ti ti-file-type-pdf" style="font-size:40px;color:var(--coral)"></i>'}<span style="flex:1">${esc(prepared.name)}<br><span style="color:var(--ink-3);font-size:12px">${Math.round(prepared.size * 0.75 / 1024)} KB</span></span><button class="icon-btn" id="fX" aria-label="Fjern fil"><i class="ti ti-x"></i></button></div>`;
+        $('#fX', el).onclick = () => { prepared = null; showPick(); };
+      } catch (e) { toast(e.message); showPick(); }
+    };
+    showPick();
+    if (initialFile) handle(initialFile);
+    $$('#rCat button', el).forEach(b => b.onclick = () => {
+      cat = b.dataset.c; $$('#rCat button', el).forEach(x => x.classList.toggle('on', x === b));
+      if (isNew && cat === 'Dagligvarer') $('#rW [data-m="0"]', el).click();
+      if (isNew && cat !== 'Dagligvarer' && wm === 0) $('#rW [data-m="24"]', el).click();
+    });
+    $$('#rW button', el).forEach(b => b.onclick = () => {
+      $$('#rW button', el).forEach(x => x.classList.toggle('on', x === b));
+      const custom = b.dataset.m === 'x';
+      $('#wCustom', el).classList.toggle('hidden', !custom);
+      if (!custom) wm = Number(b.dataset.m); else $('#rWm', el).focus();
+    });
+    $('#rCancel', el).onclick = closeSheet;
+    $('#rSave', el).onclick = async () => {
+      const title = $('#rTitle', el).value.trim(), date = $('#rDate', el).value;
+      if (!title || !date) { $('#rErr', el).textContent = 'Udfyld mindst "Hvad" og dato.'; return; }
+      if ($('#wCustom', el).classList.contains('hidden') === false) wm = parseInt($('#rWm', el).value, 10) || 0;
+      const amount = parseFloat(($('#rAmount', el).value || '').replace(/\./g, '').replace(',', '.'));
+      const id = r.id || newId();
+      const doc = { ...r, id, title, date, store: $('#rStore', el).value.trim(), amount: isNaN(amount) ? null : amount, category: cat,
+        warrantyMonths: wm, serial: $('#rSerial', el).value.trim(), note: $('#rNote', el).value.trim(),
+        createdBy: r.createdBy || me().uid, createdByName: r.createdByName || firstName(), createdAt: r.createdAt || Date.now(), updatedAt: Date.now() };
+      const btn = $('#rSave', el); btn.disabled = true; btn.textContent = 'Gemmer…';
+      try {
+        if (prepared) {
+          const chunks = toChunks(prepared.dataUrl);
+          if (r.file?.chunks) await backend.removeChunks(id, r.file.chunks);
+          doc.file = { type: prepared.type, name: prepared.name, chunks: chunks.length, size: prepared.size };
+          doc.thumb = prepared.thumb;
+          await backend.set('receipts', id, doc);
+          await backend.putChunks(id, chunks);
+        } else await backend.set('receipts', id, doc);
+        closeSheet();
+        toast(isNew ? 'Kvittering gemt' : 'Ændringer gemt');
+        if (S.view !== 'receipts' && isNew && !r.tripId) go('receipts');
+      } catch (e) { btn.disabled = false; btn.textContent = 'Gem'; $('#rErr', el).textContent = 'Kunne ikke gemme: ' + e.message; }
+    };
+  });
+  return close;
+}
+
+async function receiptDetail(id) {
+  const r = getDoc('receipts', id); if (!r) return;
+  const until = warrantyUntil(r);
+  const d = daysLeft(r);
+  sheet(`<h2>${esc(r.title)}</h2>
+    <div class="preview" id="pv">${r.file ? '<p style="color:var(--ink-3)">Henter bilag…</p>' : '<p style="color:var(--ink-3)">Intet billede</p>'}</div>
+    <dl class="kv">
+      ${r.store ? `<dt>Butik</dt><dd>${esc(r.store)}</dd>` : ''}
+      <dt>Dato</dt><dd>${fmtDate(r.date)}</dd>
+      ${r.amount != null ? `<dt>Beløb</dt><dd>${kr(r.amount)}</dd>` : ''}
+      <dt>Kategori</dt><dd>${esc(r.category)}</dd>
+      <dt>Garanti</dt><dd>${until ? `til ${fmtDate(until)}${d < 0 ? ' (udløbet)' : ''}` : 'Ingen'}</dd>
+      ${r.serial ? `<dt>Serienr.</dt><dd style="word-break:break-all">${esc(r.serial)}</dd>` : ''}
+      ${r.createdByName ? `<dt>Gemt af</dt><dd>${esc(r.createdByName)}</dd>` : ''}
+    </dl>
+    ${r.note ? `<div class="note">${esc(r.note)}</div>` : ''}
+    <div class="actions"><button class="big-btn ghost small" id="dDel"><i class="ti ti-trash"></i></button><button class="big-btn ghost small" id="dShare"><i class="ti ti-share"></i> Del</button><button class="big-btn violet small" id="dEdit"><i class="ti ti-edit"></i> Ret</button></div>`,
+  async (el, close) => {
+    let blob = null;
+    $('#dEdit', el).onclick = () => { close(); receiptForm(r); };
+    let armed = false;
+    $('#dDel', el).onclick = async () => {
+      if (!armed) { armed = true; $('#dDel', el).innerHTML = 'Tryk igen for at slette'; return; }
+      close();
+      await backend.remove('receipts', id);
+      if (r.file?.chunks) backend.removeChunks(id, r.file.chunks);
+      toast('Kvittering slettet');
+    };
+    $('#dShare', el).onclick = async () => {
+      const text = `${r.title}${r.store ? ' – ' + r.store : ''}, købt ${fmtDate(r.date)}${r.amount != null ? ', ' + kr(r.amount) : ''}${r.serial ? '. Serienr. ' + r.serial : ''}`;
+      try {
+        if (blob && navigator.canShare?.({ files: [new File([blob], r.file.name, { type: blob.type })] })) {
+          await navigator.share({ title: r.title, text, files: [new File([blob], r.file.type === 'pdf' ? (r.file.name || 'kvittering.pdf') : `${r.title}.jpg`, { type: blob.type })] });
+        } else if (navigator.share) await navigator.share({ title: r.title, text });
+        else { await navigator.clipboard.writeText(text); toast('Kopieret'); }
+      } catch {}
+    };
+    if (r.file) {
+      try {
+        const parts = await backend.getChunks(id, r.file.chunks);
+        const dataUrl = parts.join('');
+        if (!dataUrl) throw new Error('mangler');
+        blob = dataUrlToBlob(dataUrl);
+        const url = URL.createObjectURL(blob);
+        $('#pv', el).innerHTML = r.file.type === 'pdf'
+          ? `<a class="big-btn ghost" style="margin:16px;width:auto" href="${url}" target="_blank" rel="noopener" download="${esc(r.file.name || 'kvittering.pdf')}"><i class="ti ti-file-type-pdf"></i> Åbn PDF</a>`
+          : `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="Kvittering"></a>`;
+      } catch { $('#pv', el).innerHTML = '<p style="color:var(--ink-3);padding:12px;text-align:center">Bilaget er ikke hentet endnu. Prøv igen, når der er net.</p>'; }
+    }
+  });
+}
+
+// ---------- Indstillinger ----------
+const fmtSec = s => (s < 60 ? `${s} sek` : `${Math.floor(s / 60)}${s % 60 ? `:${String(s % 60).padStart(2, '0')}` : ''} min`);
+let orderStore = 'netto';
+function saveSettings(patch) {
+  const cur = { ...S.settings, ...patch, id: 'main' };
+  S.settings = cur;
+  backend.set('settings', 'main', cur);
+}
+function renderSettings() {
+  const local = backend.mode === 'local';
+  const hh = backend.household || {};
+  const snoozed = Object.entries(dev.snooze).filter(([, d]) => d === today());
+  const quick = quickItems().slice(0, 12);
+  const order = catOrder(orderStore);
+  $('#app').innerHTML = `
+    <div class="top"><h1 class="hand">Indstillinger</h1><button class="icon-btn" id="back" aria-label="Tilbage"><i class="ti ti-x"></i></button></div>
+
+    <div class="card"><h3>Konto</h3>
+      ${local ? `<p class="sub">Demo-tilstand: alt gemmes kun på denne telefon.</p><div class="note">Når Firebase er sat op, logger I ind med Google og deler listen og kvitteringerne i realtid.</div>`
+        : `<div class="list-row"><span class="grow">${esc(me().name)}<br><span style="font-size:13px;color:var(--ink-2)">${esc(me().email)}</span></span><button class="big-btn ghost small" style="width:auto;padding:0 14px;margin:0" id="logout"><i class="ti ti-logout"></i> Log ud</button></div>`}
+    </div>
+
+    ${local ? '' : `<div class="card"><h3>Husstand</h3><p class="sub">Alle med en e-mail her kan se og rette listen og kvitteringerne.</p>
+      ${(hh.memberEmails || []).map(m => `<div class="list-row"><span class="mini"><i class="ti ti-user"></i></span><span class="grow">${esc(m)}</span>${m !== me().email ? `<button class="icon-btn" data-rm="${esc(m)}" aria-label="Fjern ${esc(m)}"><i class="ti ti-trash"></i></button>` : '<span class="tag" style="--P:var(--bg);--D:var(--ink-2)">dig</span>'}</div>`).join('')}
+      <form id="addMember" style="display:flex;gap:8px;margin-top:10px"><input id="memEmail" type="email" placeholder="maria@gmail.com" autocomplete="off"><button class="big-btn violet small" style="width:auto;padding:0 16px;margin:0">Tilføj</button></form></div>`}
+
+    <div class="card"><h3>Butiksgenkendelse</h3><p class="sub">Appen finder den nærmeste butik via GPS og viser listen til den.</p>
+      <label class="switch">Find butik, når appen åbnes<input type="checkbox" id="autoN" ${dev.autoNearest ? 'checked' : ''}></label>
+      <label style="font-weight:800;font-size:14px;margin-top:8px;display:block">Cirkel rundt om butikken</label>
+      <div class="range-row"><input type="range" id="radius" min="75" max="250" step="25" value="${dev.radius}"><output id="radiusOut">${dev.radius} m</output></div>
+      <label style="font-weight:800;font-size:14px;margin-top:8px;display:block">Ventetid før notifikation</label>
+      <div class="range-row"><input type="range" id="dwell" min="30" max="300" step="15" value="${dev.dwell}"><output id="dwellOut">${fmtSec(dev.dwell)}</output></div>
+      <div class="note">Ventetiden bruges af Android-appen til notifikationer i baggrunden, så du ikke får besked, når du holder for rødt foran Netto.</div>
+      ${snoozed.length ? `<p class="sub" style="margin-top:12px">På pause i dag:</p>${snoozed.map(([k]) => `<div class="list-row"><span class="grow">${esc(storeName(k))}</span><button class="icon-btn" data-unsnooze="${k}" aria-label="Fjern pause"><i class="ti ti-x"></i></button></div>`).join('')}` : ''}
+      <button class="big-btn ghost small" id="testGeo"><i class="ti ti-map-pin"></i> Find butik nu</button>
+      <div id="geoOut" class="sub"></div>
+    </div>
+
+    <div class="card"><h3>Varegruppernes rækkefølge</h3><p class="sub">Sæt grupperne i den rækkefølge, du går rundt i butikken.</p>
+      <select id="ordStore">${STORES.filter(s => s.key !== 'any').map(s => `<option value="${s.key}" ${s.key === orderStore ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+      <div style="margin-top:8px">${order.map((k, i) => `<div class="list-row"><span class="tag" style="${catVars(k)}"><i class="ti ${CAT[k].icon}"></i></span><span class="grow">${esc(CAT[k].name)}</span>
+        <button class="icon-btn" data-up="${i}" aria-label="Flyt op" ${i === 0 ? 'style="opacity:.25"' : ''}><i class="ti ti-arrow-up"></i></button><button class="icon-btn" data-down="${i}" aria-label="Flyt ned" ${i === order.length - 1 ? 'style="opacity:.25"' : ''}><i class="ti ti-arrow-down"></i></button></div>`).join('')}</div>
+      ${S.settings.categoryOrder?.[orderStore] ? '<button class="big-btn ghost small" id="ordReset">Nulstil rækkefølge</button>' : ''}
+    </div>
+
+    <div class="card"><h3>Faste varer</h3><p class="sub">Laves automatisk ud fra det, I køber tit. Tryk på krydset for at skjule en.</p>
+      ${quick.length ? quick.map(q => `<div class="list-row"><span class="grow">${esc(q.name)} <span style="color:var(--ink-3);font-size:13px">· ${q.count} gange</span></span><button class="icon-btn" data-hideq="${esc(q.n)}" aria-label="Skjul"><i class="ti ti-x"></i></button></div>`).join('') : '<div class="note">Dukker op, når I har handlet et par gange.</div>'}
+      ${(S.settings.hiddenQuick || []).length ? '<button class="big-btn ghost small" id="showQ">Vis skjulte igen</button>' : ''}
+    </div>
+
+    <div class="card"><h3>Kvitteringskategorier</h3>
+      ${receiptCats().map(c => `<div class="list-row"><span class="tag" style="--P:${receiptStyle(c).P};--D:${receiptStyle(c).D}"><i class="ti ${receiptStyle(c).icon}"></i></span><span class="grow">${esc(c)}</span>${c !== 'Andet' && c !== 'Dagligvarer' ? `<button class="icon-btn" data-rmcat="${esc(c)}" aria-label="Fjern"><i class="ti ti-trash"></i></button>` : ''}</div>`).join('')}
+      <form id="addCat" style="display:flex;gap:8px;margin-top:10px"><input id="catName" placeholder="Ny kategori, fx Legetøj"><button class="big-btn violet small" style="width:auto;padding:0 16px;margin:0">Tilføj</button></form>
+      <label class="switch" style="margin-top:8px">Vis tal ved garantier, der udløber inden 30 dage<input type="checkbox" id="wNotify" ${dev.notifyWarranty ? 'checked' : ''}></label>
+    </div>
+
+    <div class="card"><h3>AI-forståelse</h3>
+      ${CONFIG.workerUrl ? `<label class="switch">Brug AI til at forstå tekst og tale<input type="checkbox" id="useAi" ${dev.useAi ? 'checked' : ''}></label><div class="note">Teksten sendes til Googles gratis Gemini-model. Slået fra bruges appens egen danske parser.</div>`
+        : '<p class="sub">Appens egen danske parser bruges. AI kan slås til senere med en gratis Gemini-nøgle.</p>'}
+    </div>
+    <p style="text-align:center;color:var(--ink-3);font-size:12px">Markedsdag · version 1.0 · ${local ? 'lokal' : esc(hh.name || 'husstand')}</p>`;
+
+  $('#back').onclick = () => go('list');
+  $('#logout') && ($('#logout').onclick = () => backend.logout());
+  $$('[data-rm]').forEach(b => b.onclick = async () => { await backend.updateHousehold({ memberEmails: hh.memberEmails.filter(x => x !== b.dataset.rm) }); renderSettings(); });
+  $('#addMember') && ($('#addMember').onsubmit = async e => {
+    e.preventDefault();
+    const v = $('#memEmail').value.trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(v)) return toast('Skriv en gyldig e-mail');
+    if (hh.memberEmails.includes(v)) return toast('Den e-mail er allerede med');
+    await backend.updateHousehold({ memberEmails: [...hh.memberEmails, v] });
+    toast(`${v} kan nu logge ind og se jeres liste`); renderSettings();
+  });
+  $('#autoN').onchange = e => { dev.autoNearest = e.target.checked; saveDev(); };
+  $('#radius').oninput = e => { dev.radius = +e.target.value; $('#radiusOut').textContent = dev.radius + ' m'; saveDev(); };
+  $('#dwell').oninput = e => { dev.dwell = +e.target.value; $('#dwellOut').textContent = fmtSec(dev.dwell); saveDev(); };
+  $$('[data-unsnooze]').forEach(b => b.onclick = () => { delete dev.snooze[b.dataset.unsnooze]; saveDev(); renderSettings(); });
+  $('#testGeo').onclick = async () => {
+    const out = $('#geoOut'); out.textContent = 'Finder din placering…';
+    try {
+      const r = await findHere(true);
+      if (!r) throw new Error('ingen svar');
+      out.innerHTML = `${r.count} butikker kendt i området.<br>Nærmeste: <b>${esc(r.nearest?.s.name || '–')}</b> (${Math.round(r.nearest?.d || 0)} m)${r.store ? ' – du er i butikken.' : ''}`;
+    } catch (e) { out.textContent = e.code === 1 ? 'Appen har ikke lov til at bruge din placering.' : 'Kunne ikke finde butikker lige nu.'; }
+  };
+  $('#ordStore').onchange = e => { orderStore = e.target.value; renderSettings(); };
+  const move = (i, dir) => {
+    const o = [...order]; const j = i + dir; if (j < 0 || j >= o.length) return;
+    [o[i], o[j]] = [o[j], o[i]];
+    saveSettings({ categoryOrder: { ...(S.settings.categoryOrder || {}), [orderStore]: o } });
+    renderSettings();
+  };
+  $$('[data-up]').forEach(b => b.onclick = () => move(+b.dataset.up, -1));
+  $$('[data-down]').forEach(b => b.onclick = () => move(+b.dataset.down, 1));
+  $('#ordReset') && ($('#ordReset').onclick = () => { const co = { ...(S.settings.categoryOrder || {}) }; delete co[orderStore]; saveSettings({ categoryOrder: co }); renderSettings(); });
+  $$('[data-hideq]').forEach(b => b.onclick = () => { saveSettings({ hiddenQuick: [...(S.settings.hiddenQuick || []), b.dataset.hideq] }); renderSettings(); });
+  $('#showQ') && ($('#showQ').onclick = () => { saveSettings({ hiddenQuick: [] }); renderSettings(); });
+  $$('[data-rmcat]').forEach(b => b.onclick = () => { saveSettings({ receiptCats: receiptCats().filter(c => c !== b.dataset.rmcat) }); renderSettings(); });
+  $('#addCat').onsubmit = e => {
+    e.preventDefault(); const v = $('#catName').value.trim();
+    if (!v || receiptCats().includes(v)) return;
+    const cats = receiptCats().filter(c => c !== 'Andet'); cats.push(v, 'Andet');
+    saveSettings({ receiptCats: cats }); renderSettings();
+  };
+  $('#wNotify').onchange = e => { dev.notifyWarranty = e.target.checked; saveDev(); updateBadges(); };
+  $('#useAi') && ($('#useAi').onchange = e => { dev.useAi = e.target.checked; saveDev(); });
+}
+
+start();
