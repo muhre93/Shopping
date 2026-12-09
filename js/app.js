@@ -16,7 +16,9 @@ const fmtDate = d => (d ? new Date(d).toLocaleDateString('da-DK', { day: 'numeri
 // ---------- Tilstand ----------
 const S = { view: 'list', filter: 'all', here: null, items: [], trips: [], receipts: [], settings: {}, rcFilter: 'garanti', rcSearch: '', listening: false, lastSource: '' };
 const DEV_KEY = 'md_device';
-const dev = Object.assign({ autoNearest: true, radius: 150, dwell: 120, useAi: true, snooze: {}, notifyWarranty: true }, JSON.parse(localStorage.getItem(DEV_KEY) || '{}'));
+const dev = Object.assign({ autoNearest: true, radius: 25, dwell: 120, useAi: true, snooze: {}, notifyWarranty: true }, JSON.parse(localStorage.getItem(DEV_KEY) || '{}'));
+// Engangs-skift: cirklen sættes til 25 m på telefoner, der havde den gamle standard (150 m)
+if (!dev.v2) { if (dev.radius === 150) dev.radius = 25; dev.v2 = true; localStorage.setItem(DEV_KEY, JSON.stringify(dev)); }
 const saveDev = () => localStorage.setItem(DEV_KEY, JSON.stringify(dev));
 const me = () => backend.user || { uid: 'local', name: 'Mig' };
 const firstName = () => (me().name || '').split(/[ @]/)[0];
@@ -728,7 +730,7 @@ function renderSettings() {
     <div class="card"><h3>Butiksgenkendelse</h3><p class="sub">Appen finder den nærmeste butik via GPS og viser listen til den.</p>
       <label class="switch">Find butik, når appen åbnes<input type="checkbox" id="autoN" ${dev.autoNearest ? 'checked' : ''}></label>
       <label style="font-weight:800;font-size:14px;margin-top:8px;display:block">Cirkel rundt om butikken</label>
-      <div class="range-row"><input type="range" id="radius" min="75" max="250" step="25" value="${dev.radius}"><output id="radiusOut">${dev.radius} m</output></div>
+      <div class="range-row"><input type="range" id="radius" min="25" max="250" step="25" value="${dev.radius}"><output id="radiusOut">${dev.radius} m</output></div>
       <label style="font-weight:800;font-size:14px;margin-top:8px;display:block">Ventetid før notifikation</label>
       <div class="range-row"><input type="range" id="dwell" min="30" max="300" step="15" value="${dev.dwell}"><output id="dwellOut">${fmtSec(dev.dwell)}</output></div>
       <div class="note">Ventetiden bruges af Android-appen til notifikationer i baggrunden, så du ikke får besked, når du holder for rødt foran Netto.</div>
