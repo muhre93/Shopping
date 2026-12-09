@@ -3,8 +3,7 @@
   "appName": "Shopping",
   "webDir": "www",
   "android": {
-    "backgroundColor": "#FFF9EF",
-    "adjustMarginsForEdgeToEdge": "force"
+    "backgroundColor": "#FFF9EF"
   },
   "plugins": {
     "FirebaseAuthentication": {

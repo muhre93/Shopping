@@ -9,7 +9,11 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.content.res.Configuration;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -39,6 +43,30 @@ public class ShoppingNativePlugin extends Plugin {
     public void load() {
         Intent i = getActivity().getIntent();
         if (i != null && i.hasExtra("store")) pendingLaunch = launchData(i);
+        getActivity().runOnUiThread(() -> {
+            // Appen tegnes under statuslinjen (Android 15). Mørke ikoner i lys tilstand, lyse i mørk.
+            boolean dark = (getContext().getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            WindowCompat.setDecorFitsSystemWindows(getActivity().getWindow(), false);
+            WindowCompat.getInsetsController(getActivity().getWindow(), getActivity().getWindow().getDecorView()).setAppearanceLightStatusBars(!dark);
+            WindowCompat.getInsetsController(getActivity().getWindow(), getActivity().getWindow().getDecorView()).setAppearanceLightNavigationBars(!dark);
+        });
+    }
+
+    /** Højden på statuslinjen og navigationslinjen i CSS-pixels, så web-appen kan holde sig fri af dem. */
+    @PluginMethod
+    public void getInsets(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            JSObject r = new JSObject();
+            float d = getContext().getResources().getDisplayMetrics().density;
+            WindowInsetsCompat w = ViewCompat.getRootWindowInsets(getActivity().getWindow().getDecorView());
+            int top = 0, bottom = 0;
+            if (w != null) {
+                androidx.core.graphics.Insets in = w.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                top = in.top; bottom = in.bottom;
+            }
+            r.put("top", Math.round(top / d)); r.put("bottom", Math.round(bottom / d));
+            call.resolve(r);
+        });
     }
 
     @Override

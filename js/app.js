@@ -62,6 +62,7 @@ const catVars = key => { const c = CAT[key] || CAT.andet; return `--P:${c.P};--D
 
 // ---------- Opstart ----------
 async function start() {
+  if (NATIVE) { applyInsets(); window.addEventListener('resize', applyInsets); }
   if (!NATIVE && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   let r;
   try { r = await backend.init(); }
@@ -167,7 +168,15 @@ function handleLaunch(d) {
   S.filter = d.store; renderList();
   if (d.action === 'buyAll') buyAll(d.store);
 }
+async function applyInsets() {
+  try {
+    const r = await SN.getInsets();
+    document.documentElement.style.setProperty('--sat', (r.top || 0) + 'px');
+    document.documentElement.style.setProperty('--sab', (r.bottom || 0) + 'px');
+  } catch {}
+}
 async function nativeBoot() {
+  setTimeout(applyInsets, 800);
   SN.addListener('launch', handleLaunch);
   try { handleLaunch(await SN.getLaunch()); } catch {}
   syncCounts();
