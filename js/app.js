@@ -157,7 +157,7 @@ function syncNativeStores() {
   syncTimer = setTimeout(() => {
     let c = null;
     try { c = JSON.parse(localStorage.getItem('md_stores_cache')); } catch {}
-    if (!c?.stores?.length) return;
+    if (!c?.center) return; // også med 0 butikker: område-zonen skal sættes, så nye butikker hentes når du flytter dig
     SN.setup({ stores: c.stores.map(s => ({ id: s.id, chain: s.chain, name: s.name, lat: s.lat, lon: s.lon })),
       radius: dev.radius, dwellMs: dev.dwell * 1000, centerLat: c.center.lat, centerLon: c.center.lon }).catch(e => console.warn(e));
   }, 600);
@@ -923,7 +923,10 @@ function renderSettings() {
     try {
       const r = await findHere(true);
       if (!r) throw new Error('ingen svar');
-      out.innerHTML = `${r.count} butikker kendt i området.<br>Nærmeste: <b>${esc(r.nearest?.s.name || '–')}</b> (${Math.round(r.nearest?.d || 0)} m)${r.store ? ' – du er i butikken.' : ''}`;
+      out.innerHTML = r.count
+        ? `${r.count} butikker kendt i området.<br>Nærmeste: <b>${esc(r.nearest?.s.name || '–')}</b> (${Math.round(r.nearest?.d || 0)} m)${r.store ? ' – du er i butikken.' : ''}`
+        : 'Ingen kendte danske dagligvarekæder inden for 15 km. Når du flytter dig, henter telefonen selv nye butikker.';
+      setTimeout(() => S.view === 'settings' && renderSettings(), 1500);
     } catch (e) { out.textContent = e.code === 1 ? 'Appen har ikke lov til at bruge din placering.' : 'Kunne ikke finde butikker lige nu.'; }
   };
   $('#ordStore').onchange = e => { orderStore = e.target.value; renderSettings(); };
