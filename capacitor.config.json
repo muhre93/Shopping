@@ -1,0 +1,9 @@
+{
+  "appId": "dk.uhre.shopping",
+  "appName": "Shopping",
+  "webDir": "www",
+  "android": { "backgroundColor": "#FFF9EF" },
+  "plugins": {
+    "FirebaseAuthentication": { "skipNativeAuth": true, "providers": ["google.com"] }
+  }
+}

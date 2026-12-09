@@ -1,0 +1,193 @@
+package dk.uhre.shopping;
+
+import android.Manifest;
+import android.app.NotificationManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import com.google.android.gms.wearable.PutDataMapRequest;
+import com.google.android.gms.wearable.PutDataRequest;
+import com.google.android.gms.wearable.Wearable;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+@CapacitorPlugin(
+    name = "ShoppingNative",
+    permissions = {
+        @Permission(alias = "location", strings = { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION }),
+        @Permission(alias = "background", strings = { Manifest.permission.ACCESS_BACKGROUND_LOCATION }),
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+    }
+)
+public class ShoppingNativePlugin extends Plugin {
+    private JSObject pendingLaunch;
+
+    @Override
+    public void load() {
+        Intent i = getActivity().getIntent();
+        if (i != null && i.hasExtra("store")) pendingLaunch = launchData(i);
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        if (intent != null && intent.hasExtra("store")) {
+            JSObject d = launchData(intent);
+            intent.removeExtra("store");
+            notifyListeners("launch", d, true);
+        }
+    }
+
+    private JSObject launchData(Intent i) {
+        JSObject d = new JSObject();
+        d.put("store", i.getStringExtra("store"));
+        d.put("action", i.getStringExtra("action"));
+        NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+        nm.cancel(Notifier.ID_ARRIVE); nm.cancel(Notifier.ID_LEAVE);
+        return d;
+    }
+
+    @PluginMethod
+    public void getLaunch(PluginCall call) {
+        JSObject r = pendingLaunch != null ? pendingLaunch : new JSObject();
+        pendingLaunch = null;
+        call.resolve(r);
+    }
+
+    private boolean granted(String perm) {
+        return ContextCompat.checkSelfPermission(getContext(), perm) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @PluginMethod
+    public void status(PluginCall call) {
+        Context c = getContext();
+        JSObject r = new JSObject();
+        r.put("location", granted(Manifest.permission.ACCESS_FINE_LOCATION));
+        r.put("background", Build.VERSION.SDK_INT < 29 || granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION));
+        r.put("notifications", Build.VERSION.SDK_INT < 33 ? ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled() : granted(Manifest.permission.POST_NOTIFICATIONS));
+        PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+        r.put("battery", pm.isIgnoringBatteryOptimizations(c.getPackageName()));
+        r.put("geofences", Prefs.p(c).getInt("registered", 0));
+        r.put("stores", Prefs.stores(c).length());
+        r.put("geoError", Prefs.p(c).getString("geoError", ""));
+        r.put("manufacturer", Build.MANUFACTURER);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void requestLocation(PluginCall call) {
+        if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) { status(call); return; }
+        requestPermissionForAlias("location", call, "permCallback");
+    }
+
+    @PluginMethod
+    public void requestBackground(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 29 || granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) { status(call); return; }
+        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) { requestPermissionForAlias("location", call, "permCallback"); return; }
+        requestPermissionForAlias("background", call, "permCallback");
+    }
+
+    @PluginMethod
+    public void requestNotifications(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 33) { openAppSettings(); status(call); return; }
+        requestPermissionForAlias("notifications", call, "permCallback");
+    }
+
+    @PermissionCallback
+    private void permCallback(PluginCall call) {
+        GeofenceManager.register(getContext());
+        status(call);
+    }
+
+    @PluginMethod
+    public void openBattery(PluginCall call) {
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getContext().getPackageName()));
+            getActivity().startActivity(i);
+        } catch (Exception e) { openAppSettings(); }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openSettings(PluginCall call) { openAppSettings(); call.resolve(); }
+
+    private void openAppSettings() {
+        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getContext().getPackageName()));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(i);
+    }
+
+    /** stores: [{id, chain, name, lat, lon}], radius (m), dwellMs, centerLat, centerLon */
+    @PluginMethod
+    public void setup(PluginCall call) {
+        try {
+            JSArray stores = call.getArray("stores", new JSArray());
+            JSONArray clean = new JSONArray();
+            for (int i = 0; i < stores.length() && i < 90; i++) {
+                JSONObject s = stores.getJSONObject(i);
+                JSONObject o = new JSONObject();
+                o.put("id", s.getString("id")); o.put("chain", s.getString("chain")); o.put("name", s.optString("name", ""));
+                o.put("lat", s.getDouble("lat")); o.put("lon", s.getDouble("lon"));
+                clean.put(o);
+            }
+            Prefs.p(getContext()).edit()
+                .putString("stores", clean.toString())
+                .putFloat("radius", call.getFloat("radius", 25f))
+                .putInt("dwellMs", call.getInt("dwellMs", 120000))
+                .putFloat("centerLat", call.getFloat("centerLat", 0f))
+                .putFloat("centerLon", call.getFloat("centerLon", 0f))
+                .apply();
+            int n = GeofenceManager.register(getContext());
+            JSObject r = new JSObject(); r.put("count", n); call.resolve(r);
+        } catch (Exception e) { call.reject(e.getMessage()); }
+    }
+
+    /** Antal åbne varer pr. butikskæde, så notifikationen kun kommer når der er noget at købe. */
+    @PluginMethod
+    public void updateCounts(PluginCall call) {
+        JSObject counts = call.getObject("counts", new JSObject());
+        Prefs.p(getContext()).edit().putString("counts", counts.toString()).apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void snooze(PluginCall call) {
+        String chain = call.getString("chain");
+        if (chain != null) Prefs.snooze(getContext(), chain);
+        call.resolve();
+    }
+
+    /** Sender husstand + nøgle til uret via Wear Data Layer (kræver samme app-signatur). */
+    @PluginMethod
+    public void pairWatch(PluginCall call) {
+        PutDataMapRequest req = PutDataMapRequest.create("/shopping/pair");
+        req.getDataMap().putString("hid", call.getString("hid", ""));
+        req.getDataMap().putString("token", call.getString("token", ""));
+        req.getDataMap().putString("name", call.getString("name", ""));
+        req.getDataMap().putString("worker", call.getString("worker", ""));
+        req.getDataMap().putLong("ts", System.currentTimeMillis());
+        PutDataRequest put = req.asPutDataRequest().setUrgent();
+        Wearable.getDataClient(getContext()).putDataItem(put)
+            .addOnSuccessListener(i -> {
+                Wearable.getNodeClient(getContext()).getConnectedNodes().addOnCompleteListener(t -> {
+                    JSObject r = new JSObject();
+                    r.put("watches", t.isSuccessful() && t.getResult() != null ? t.getResult().size() : 0);
+                    call.resolve(r);
+                });
+            })
+            .addOnFailureListener(e -> call.reject("Uret kunne ikke nås: " + e.getMessage()));
+    }
+}

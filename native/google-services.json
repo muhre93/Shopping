@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "234624662069",
+    "project_id": "shopping-3da7c",
+    "storage_bucket": "shopping-3da7c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:234624662069:android:3bdf3f7a3891a49b960f7c",
+        "android_client_info": {
+          "package_name": "dk.uhre.shopping"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "234624662069-hgeq7puqr4otj0v5npdnujqdad80otdm.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD8JLWJDyudrf0kU7qezrHmIMIH4Ue2EPs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "234624662069-hgeq7puqr4otj0v5npdnujqdad80otdm.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

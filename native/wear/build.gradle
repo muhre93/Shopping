@@ -1,0 +1,39 @@
+apply plugin: 'com.android.application'
+
+def ksProps = new Properties()
+def ksFile = rootProject.file('../native/keystore.properties')
+if (ksFile.exists()) ksFile.withInputStream { ksProps.load(it) }
+def run = (System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int
+
+android {
+    namespace 'dk.uhre.shopping.wear'
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId 'dk.uhre.shopping'
+        minSdkVersion 30
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode run
+        versionName "1.${run}"
+    }
+    signingConfigs {
+        release {
+            storeFile rootProject.file('../native/shopping.jks')
+            storePassword ksProps['password']
+            keyAlias 'shopping'
+            keyPassword ksProps['password']
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; signingConfig signingConfigs.release }
+        debug { signingConfig signingConfigs.release }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-wearable:18.2.0'
+    implementation 'androidx.wear:wear-input:1.1.0'
+}
