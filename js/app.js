@@ -1,7 +1,11 @@
 import { CONFIG } from './config.js';
 import { STORES, STORE, storeName, CATEGORIES, CAT, DEFAULT_ORDER, guessCategory, RECEIPT_CATS_DEFAULT, receiptStyle } from './catalog.js';
 import { smartParse } from './parser.js';
-import { backend, subscribe, newId, getDoc } from './data.js';
+import { backend, subscribe, newId, getDoc, NATIVE } from './data.js';
+const SN = NATIVE ? window.Capacitor.Plugins.ShoppingNative : null;           // vores egen Android-plugin
+const NSR = NATIVE ? window.Capacitor.Plugins.SpeechRecognition : null;        // native talegenkendelse
+const WORKER = 'https://markedsdag-ai.muhre93.workers.dev';
+const APK_URL = 'https://github.com/muhre93/Shopping/releases/latest';
 import { detectCurrentStore } from './geo.js';
 import { prepareFile, toChunks, dataUrlToBlob } from './files.js';
 
@@ -58,7 +62,7 @@ const catVars = key => { const c = CAT[key] || CAT.andet; return `--P:${c.P};--D
 
 // ---------- Opstart ----------
 async function start() {
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!NATIVE && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   let r;
   try { r = await backend.init(); }
   catch (e) { console.error(e); return renderFatal(e); }
@@ -67,13 +71,14 @@ async function start() {
 }
 function boot() {
   $('#nav').classList.remove('hidden');
-  subscribe('items', a => { S.items = a; if (S.view === 'list') renderList(); });
+  subscribe('items', a => { S.items = a; syncCounts(); if (S.view === 'list') renderList(); });
   subscribe('trips', a => { S.trips = a.sort((x, y) => y.date - x.date); if (S.view === 'list') renderList(); });
   subscribe('receipts', a => { S.receipts = a; updateBadges(); if (S.view === 'receipts') renderReceipts(); });
   subscribe('settings', a => { S.settings = a.find(x => x.id === 'main') || {}; render(); });
   $$('.nav-btn').forEach(b => b.onclick = () => go(b.dataset.view));
   $('#fab').onclick = onFab;
   if (location.hash === '#kvitteringer') go('receipts'); else render();
+  if (NATIVE) nativeBoot();
   if (dev.autoNearest) findHere(false);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && dev.autoNearest) findHere(false); });
 }
@@ -120,6 +125,7 @@ function renderFatal(e) {
 async function findHere(manual) {
   try {
     const r = await detectCurrentStore(dev.radius);
+    syncNativeStores();
     if (r.store && !isSnoozed(r.store.chain)) {
       const changed = S.here?.id !== r.store.id;
       S.here = r.store;
@@ -130,6 +136,78 @@ async function findHere(manual) {
   } catch (e) {
     if (manual) throw e;
   }
+}
+
+// ---------- Android-appen (native) ----------
+function syncCounts() {
+  if (!SN) return;
+  const counts = {};
+  openItems().filter(i => !i.checked).forEach(i => { counts[i.store] = (counts[i.store] || 0) + 1; });
+  SN.updateCounts({ counts }).catch(() => {});
+}
+let syncTimer;
+function syncNativeStores() {
+  if (!SN) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    let c = null;
+    try { c = JSON.parse(localStorage.getItem('md_stores_cache')); } catch {}
+    if (!c?.stores?.length) return;
+    SN.setup({ stores: c.stores.map(s => ({ id: s.id, chain: s.chain, name: s.name, lat: s.lat, lon: s.lon })),
+      radius: dev.radius, dwellMs: dev.dwell * 1000, centerLat: c.center.lat, centerLon: c.center.lon }).catch(e => console.warn(e));
+  }, 600);
+}
+function handleLaunch(d) {
+  if (!d?.store) return;
+  if (S.view !== 'list') go('list');
+  S.filter = d.store; renderList();
+  if (d.action === 'buyAll') buyAll(d.store);
+}
+async function nativeBoot() {
+  SN.addListener('launch', handleLaunch);
+  try { handleLaunch(await SN.getLaunch()); } catch {}
+  syncCounts();
+  if (backend.mode === 'firebase') { await ensureWatchToken(); pairWatch(false); }
+  // Første gang: vis opsætningen af notifikationer
+  if (!localStorage.getItem('md_native_intro')) { localStorage.setItem('md_native_intro', '1'); setTimeout(nativeSetupSheet, 800); }
+}
+async function ensureWatchToken() {
+  const hh = backend.household;
+  if (hh && !hh.watchToken) {
+    const a = new Uint8Array(24); crypto.getRandomValues(a);
+    await backend.updateHousehold({ watchToken: [...a].map(b => b.toString(16).padStart(2, '0')).join('') });
+  }
+}
+async function pairWatch(show) {
+  if (!SN || backend.mode !== 'firebase' || !backend.household?.watchToken) { if (show) toast('Log ind først'); return; }
+  try {
+    const r = await SN.pairWatch({ hid: backend.household.id, token: backend.household.watchToken, name: firstName(), worker: WORKER });
+    if (show) toast(r.watches ? 'Uret er forbundet' : 'Fandt intet ur – er det forbundet til telefonen?');
+  } catch (e) { if (show) toast(e.message || 'Uret kunne ikke nås'); }
+}
+async function nativeStatus() { try { return await SN.status(); } catch { return null; } }
+async function nativeSetupSheet() {
+  const st = await nativeStatus(); if (!st) return;
+  const row = (ok, title, sub, id, btn) => `<div class="list-row"><span class="mini" style="background:${ok ? '#C9F2D6' : 'var(--bg)'};color:${ok ? '#1C6A3A' : 'var(--ink-3)'}"><i class="ti ${ok ? 'ti-check' : 'ti-circle'}"></i></span>
+    <span class="grow">${title}<br><span style="font-size:12px;color:var(--ink-2);font-weight:600">${sub}</span></span>${ok ? '' : `<button class="big-btn violet small" style="width:auto;padding:0 14px;margin:0" id="${id}">${btn}</button>`}</div>`;
+  const close = sheet(`<h2>Besked i butikken</h2><p style="margin:0 2px 10px;color:var(--ink-2)">Fire trin, så telefonen kan give besked, når du er i en butik med varer på listen – også når appen er lukket.</p>
+    <div class="card" style="padding:4px 12px">
+      ${row(st.location, '1. Placering', 'Så appen kan finde butikkerne', 'nLoc', 'Tillad')}
+      ${row(st.background, '2. Placering hele tiden', 'Vælg "Tillad altid" på næste skærm', 'nBg', 'Åbn')}
+      ${row(st.notifications, '3. Notifikationer', 'Så beskeden kan vises', 'nNot', 'Tillad')}
+      ${row(st.battery, '4. Batteri', 'Vælg "Tillad" / "Ubegrænset"' + (/samsung/i.test(st.manufacturer) ? ' – på Samsung også: Indstillinger → Batteri → Apps, der aldrig sover' : ''), 'nBat', 'Åbn')}
+    </div>
+    <p style="font-size:13px;color:var(--ink-2);margin:8px 2px">${st.geofences ? `Holder øje med ${Math.max(0, st.geofences - 1)} butikker i nærheden.` : 'Butikkerne hentes, når placering er slået til.'}</p>
+    <button class="big-btn ghost small" id="nDone">Færdig</button>`,
+  (el, closeSheet) => {
+    const again = async () => { closeSheet(); await findHere(false); setTimeout(nativeSetupSheet, 300); };
+    $('#nLoc', el) && ($('#nLoc', el).onclick = async () => { await SN.requestLocation(); again(); });
+    $('#nBg', el) && ($('#nBg', el).onclick = async () => { await SN.requestBackground(); again(); });
+    $('#nNot', el) && ($('#nNot', el).onclick = async () => { await SN.requestNotifications(); again(); });
+    $('#nBat', el) && ($('#nBat', el).onclick = async () => { await SN.openBattery(); closeSheet(); });
+    $('#nDone', el).onclick = closeSheet;
+  });
+  return close;
 }
 
 // ---------- Indkøbsliste ----------
@@ -191,7 +269,7 @@ function renderList() {
 
   $('#gear').onclick = () => go('settings');
   $('#hist').onclick = historySheet;
-  $('#snooze') && ($('#snooze').onclick = () => { dev.snooze[S.here.chain] = today(); saveDev(); S.filter = 'all'; toast(`${storeName(S.here.chain)} er sat på pause i dag`); S.here = null; renderList(); });
+  $('#snooze') && ($('#snooze').onclick = () => { dev.snooze[S.here.chain] = today(); saveDev(); SN?.snooze({ chain: S.here.chain }); S.filter = 'all'; toast(`${storeName(S.here.chain)} er sat på pause i dag`); S.here = null; renderList(); });
   $$('.chip[data-f]').forEach(c => c.onclick = () => { S.filter = c.dataset.f; renderList(); });
   $('#pickStore').onclick = pickStoreSheet;
   $('#adder').onsubmit = e => { e.preventDefault(); const v = $('#addInput').value.trim(); if (v) addFromText(v); };
@@ -443,13 +521,41 @@ let rec, voice = null;
 function onFab() {
   if (S.view === 'receipts') return receiptForm({});
   if (S.view !== 'list') go('list');
+  if (voice) return finishVoice(true);
+  if (NSR) return startNative();
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { $('#addInput')?.focus(); return toast('Brug mikrofonen på tastaturet til at indtale'); }
-  if (voice) return finishVoice(true);
   voice = { committed: '', session: '', timer: null, said: false };
   showVoice();
   startRec(SR);
   armTimer();
+}
+// Android-appen: telefonens egen talegenkendelse (WebView har ingen)
+async function startNative() {
+  try {
+    let p = await NSR.checkPermissions();
+    if (p.speechRecognition !== 'granted') p = await NSR.requestPermissions();
+    if (p.speechRecognition !== 'granted') return toast('Giv appen lov til at bruge mikrofonen');
+  } catch {}
+  voice = { committed: '', session: '', timer: null, said: false, native: true, handles: [] };
+  showVoice();
+  armTimer();
+  voice.handles.push(await NSR.addListener('partialResults', d => {
+    if (!voice) return;
+    const t = (d.matches && d.matches[0]) || '';
+    if (t) { voice.session = t; voice.said = true; updateVoice(); armTimer(); }
+  }));
+  voice.handles.push(await NSR.addListener('listeningState', d => {
+    if (!voice || d.status !== 'stopped') return;
+    // Android stopper efter en kort pause – gem det sagte og lyt videre
+    voice.committed = [voice.committed, voice.session].filter(Boolean).join(', ');
+    voice.session = '';
+    setTimeout(() => { if (voice) nativeListen(); }, 150);
+  }));
+  nativeListen();
+}
+function nativeListen() {
+  NSR.start({ language: 'da-DK', maxResults: 1, partialResults: true, popup: false }).catch(() => {});
 }
 function startRec(SR) {
   rec = new SR();
@@ -501,8 +607,10 @@ function finishVoice(submit) {
   if (!voice) return;
   const text = voiceText();
   clearTimeout(voice.timer);
+  (voice.handles || []).forEach(h => { try { h.remove(); } catch {} });
   voice = null;
-  try { rec.onend = null; rec.stop(); } catch {}
+  if (NSR) { try { NSR.stop(); } catch {} }
+  else { try { rec.onend = null; rec.stop(); } catch {} }
   $('.voice')?.remove();
   const fab = $('#fab'); fab.classList.remove('listening'); fab.innerHTML = '<i class="ti ti-microphone"></i>';
   if (submit && text) { const inp = $('#addInput'); if (inp) inp.value = text; addFromText(text); }
@@ -733,11 +841,19 @@ function renderSettings() {
       <div class="range-row"><input type="range" id="radius" min="25" max="250" step="25" value="${dev.radius}"><output id="radiusOut">${dev.radius} m</output></div>
       <label style="font-weight:800;font-size:14px;margin-top:8px;display:block">Ventetid før notifikation</label>
       <div class="range-row"><input type="range" id="dwell" min="30" max="300" step="15" value="${dev.dwell}"><output id="dwellOut">${fmtSec(dev.dwell)}</output></div>
-      <div class="note">Ventetiden bruges af Android-appen til notifikationer i baggrunden, så du ikke får besked, når du holder for rødt foran Netto.</div>
+      <div class="note">Ventetiden bruges af Android-appen: beskeden kommer først, når du har været i butikken så længe – så du ikke får besked, når du holder for rødt foran Netto.</div>
       ${snoozed.length ? `<p class="sub" style="margin-top:12px">På pause i dag:</p>${snoozed.map(([k]) => `<div class="list-row"><span class="grow">${esc(storeName(k))}</span><button class="icon-btn" data-unsnooze="${k}" aria-label="Fjern pause"><i class="ti ti-x"></i></button></div>`).join('')}` : ''}
       <button class="big-btn ghost small" id="testGeo"><i class="ti ti-map-pin"></i> Find butik nu</button>
       <div id="geoOut" class="sub"></div>
     </div>
+
+    ${NATIVE ? `<div class="card"><h3>Besked i butikken</h3><p class="sub">Notifikation når du er i en butik med varer på listen, også når appen er lukket.</p>
+      <div id="nStat" class="sub">Tjekker…</div>
+      <button class="big-btn violet small" id="nSetup"><i class="ti ti-bell"></i> Opsætning</button></div>
+    <div class="card"><h3>Ur</h3><p class="sub">Tal til Shopping på dit Galaxy Watch – varerne lander direkte på listen hos jer begge.</p>
+      ${local ? '<div class="note">Kræver at du er logget ind.</div>' : '<button class="big-btn ghost small" id="wPair"><i class="ti ti-device-watch"></i> Forbind ur</button><button class="big-btn ghost small" id="wNew">Lav ny ur-nøgle</button>'}</div>`
+    : `<div class="card"><h3>Android-app</h3><p class="sub">Med Android-appen får du besked, når du er i en butik, og kan tale til listen fra dit ur.</p>
+      <a class="big-btn violet small" href="${APK_URL}" target="_blank" rel="noopener"><i class="ti ti-download"></i> Hent Android-appen</a></div>`}
 
     <div class="card"><h3>Varegruppernes rækkefølge</h3><p class="sub">Sæt grupperne i den rækkefølge, du går rundt i butikken.</p>
       <select id="ordStore">${STORES.filter(s => s.key !== 'any').map(s => `<option value="${s.key}" ${s.key === orderStore ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
@@ -775,8 +891,19 @@ function renderSettings() {
     toast(`${v} kan nu logge ind og se jeres liste`); renderSettings();
   });
   $('#autoN').onchange = e => { dev.autoNearest = e.target.checked; saveDev(); };
-  $('#radius').oninput = e => { dev.radius = +e.target.value; $('#radiusOut').textContent = dev.radius + ' m'; saveDev(); };
-  $('#dwell').oninput = e => { dev.dwell = +e.target.value; $('#dwellOut').textContent = fmtSec(dev.dwell); saveDev(); };
+  $('#radius').oninput = e => { dev.radius = +e.target.value; $('#radiusOut').textContent = dev.radius + ' m'; saveDev(); syncNativeStores(); };
+  $('#dwell').oninput = e => { dev.dwell = +e.target.value; $('#dwellOut').textContent = fmtSec(dev.dwell); saveDev(); syncNativeStores(); };
+  if (NATIVE) {
+    nativeStatus().then(st => {
+      const el = $('#nStat'); if (!el || !st) return;
+      const ok = st.location && st.background && st.notifications;
+      el.innerHTML = ok ? `<b style="color:var(--ok)">Slået til</b> · holder øje med ${Math.max(0, st.geofences - 1)} butikker${st.battery ? '' : ' · <b>batteri-optimering er stadig slået til</b>'}`
+        : '<b style="color:var(--danger)">Ikke slået helt til endnu</b>';
+    });
+    $('#nSetup').onclick = nativeSetupSheet;
+    $('#wPair') && ($('#wPair').onclick = () => pairWatch(true));
+    $('#wNew') && ($('#wNew').onclick = async () => { await backend.updateHousehold({ watchToken: null }); await ensureWatchToken(); await pairWatch(true); });
+  }
   $$('[data-unsnooze]').forEach(b => b.onclick = () => { delete dev.snooze[b.dataset.unsnooze]; saveDev(); renderSettings(); });
   $('#testGeo').onclick = async () => {
     const out = $('#geoOut'); out.textContent = 'Finder din placering…';

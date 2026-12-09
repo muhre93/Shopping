@@ -1,7 +1,9 @@
 // Datalag: Firestore (når firebaseConfig er udfyldt) eller lokal demo-tilstand (IndexedDB)
 import { CONFIG } from './config.js';
 
-const FB = 'https://www.gstatic.com/firebasejs/11.0.2/';
+export const NATIVE = !!window.Capacitor?.isNativePlatform?.();
+// I Android-appen ligger Firebase lokalt (vendor/), så appen også starter uden net
+const FB = NATIVE ? new URL('../vendor/firebase/', import.meta.url).href : 'https://www.gstatic.com/firebasejs/11.0.2/';
 export const CHUNK_SIZE = 700_000; // tegn pr. Firestore-dokument (grænsen er 1 MiB)
 
 const listeners = {};          // col -> Set(cb)
@@ -73,16 +75,27 @@ class FirebaseBackend {
     ]);
     this.A = auth; this.F = fs;
     this.app = initializeApp(CONFIG.firebase);
-    this.auth = auth.getAuth(this.app);
+    // I Android-appen anbefales initializeAuth med IndexedDB (getAuth kan hænge i en WebView)
+    this.auth = NATIVE ? auth.initializeAuth(this.app, { persistence: auth.indexedDBLocalPersistence }) : auth.getAuth(this.app);
     this.db = fs.initializeFirestore(this.app, {
       localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }),
     });
-    try { await auth.getRedirectResult(this.auth); } catch (e) { /* ignorér */ }
+    if (!NATIVE) { try { await auth.getRedirectResult(this.auth); } catch (e) { /* ignorér */ } }
     const user = await new Promise(r => { const off = auth.onAuthStateChanged(this.auth, u => { off(); r(u); }); });
     if (!user) return { state: 'login' };
     return this._afterLogin(user);
   }
   async login() {
+    if (NATIVE) {
+      // Native Google-login (Google tillader ikke login i en WebView)
+      const FA = window.Capacitor.Plugins.FirebaseAuthentication;
+      const r = await FA.signInWithGoogle();
+      const idToken = r?.credential?.idToken;
+      if (!idToken) throw new Error('Intet login-svar fra Google');
+      const cred = this.A.GoogleAuthProvider.credential(idToken, r.credential.accessToken);
+      const res = await this.A.signInWithCredential(this.auth, cred);
+      return this._afterLogin(res.user);
+    }
     const p = new this.A.GoogleAuthProvider();
     p.setCustomParameters({ prompt: 'select_account' });
     try { const r = await this.A.signInWithPopup(this.auth, p); return this._afterLogin(r.user); }
@@ -91,7 +104,10 @@ class FirebaseBackend {
       throw e;
     }
   }
-  async logout() { await this.A.signOut(this.auth); location.reload(); }
+  async logout() {
+    if (NATIVE) { try { await window.Capacitor.Plugins.FirebaseAuthentication.signOut(); } catch {} }
+    await this.A.signOut(this.auth); location.reload();
+  }
   async _afterLogin(u) {
     this.user = { uid: u.uid, name: u.displayName || u.email, email: (u.email || '').toLowerCase(), photo: u.photoURL };
     const F = this.F;

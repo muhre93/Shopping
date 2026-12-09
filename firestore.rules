@@ -24,6 +24,16 @@ service cloud.firestore {
       match /{document=**} {
         allow read, write: if isMember(hid);
       }
+
+      // Uret (via Cloudflare Worker, uden login) må kun OPRETTE varer – og kun med husstandens ur-nøgle
+      match /items/{itemId} {
+        allow create: if request.auth == null
+          && request.resource.data.viaWatch == true
+          && request.resource.data.watchToken is string
+          && request.resource.data.watchToken.size() >= 20
+          && request.resource.data.watchToken == get(/databases/$(db)/documents/households/$(hid)).data.watchToken
+          && request.resource.data.keys().hasOnly(['name', 'qty', 'unit', 'store', 'category', 'checked', 'addedBy', 'addedByName', 'addedAt', 'viaWatch', 'watchToken']);
+      }
     }
   }
 }
