@@ -2,8 +2,16 @@
   "appId": "dk.uhre.shopping",
   "appName": "Shopping",
   "webDir": "www",
-  "android": { "backgroundColor": "#FFF9EF" },
+  "android": {
+    "backgroundColor": "#FFF9EF",
+    "adjustMarginsForEdgeToEdge": "force"
+  },
   "plugins": {
-    "FirebaseAuthentication": { "skipNativeAuth": true, "providers": ["google.com"] }
+    "FirebaseAuthentication": {
+      "skipNativeAuth": true,
+      "providers": [
+        "google.com"
+      ]
+    }
   }
 }
