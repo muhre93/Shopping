@@ -141,9 +141,13 @@ async function findHere(manual) {
 // ---------- Android-appen (native) ----------
 function syncCounts() {
   if (!SN) return;
-  const counts = {};
-  openItems().filter(i => !i.checked).forEach(i => { counts[i.store] = (counts[i.store] || 0) + 1; });
-  SN.updateCounts({ counts }).catch(() => {});
+  const counts = {}, lists = {};
+  openItems().filter(i => !i.checked).forEach(i => {
+    counts[i.store] = (counts[i.store] || 0) + 1;
+    (lists[i.store] ||= []).push((qtyLabel(i) ? qtyLabel(i) + ' ' : '') + i.name);
+  });
+  // Varenavnene bruges i notifikationen på telefon og ur
+  SN.updateCounts({ counts, lists }).catch(() => {});
 }
 let syncTimer;
 function syncNativeStores() {

@@ -1,13 +1,18 @@
 package dk.uhre.shopping.wear;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.app.RemoteInput;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,8 +22,8 @@ import android.speech.RecognizerIntent;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.wear.input.RemoteInputIntentHelper;
 import com.google.android.gms.wearable.DataItem;
@@ -35,52 +40,56 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
 
-/** Ur-app: tryk, tal, og varerne lander på husstandens indkøbsliste. */
+/**
+ * Ur-app: indkøbslisten for én butik ad gangen, tryk for at krydse af, "Alt købt" og mikrofon.
+ * Åbnes den via "Shopping tal" (hurtigknappen), begynder den at lytte med det samme.
+ */
 public class MainActivity extends Activity {
     static final String DEFAULT_WORKER = "https://markedsdag-ai.muhre93.workers.dev";
     static final int REQ_SPEECH = 1, REQ_REMOTE = 2;
-    private TextView status, result;
+    static final int CORAL = 0xFFFF6B4A, VIOLET = 0xFF7C5CFA, MUTED = 0xFF8C849E, TEXT = 0xFFF4F0FA;
+
     private SharedPreferences prefs;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private boolean busy;
+    private LinearLayout list;
+    private TextView title, subtitle, status, buyAll;
+    private ScrollView scroll;
+    private JSONArray items = new JSONArray(), stores = new JSONArray();
+    private String store;
+    private boolean busy, armedBuyAll, wantVoice;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("watch", MODE_PRIVATE);
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.CENTER);
-        int pad = dp(22);
-        col.setPadding(pad, pad, pad, pad);
-
-        status = text(13, 0xFFBDB6CC, false);
-        status.setText("Shopping");
-        col.addView(status);
-
-        TextView mic = new TextView(this);
-        mic.setText("🎤");
-        mic.setTextSize(TypedValue.COMPLEX_UNIT_SP, 34);
-        mic.setGravity(Gravity.CENTER);
-        mic.setBackgroundResource(R.drawable.mic_bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(84), dp(84));
-        lp.topMargin = dp(8); lp.bottomMargin = dp(8);
-        mic.setLayoutParams(lp);
-        mic.setContentDescription("Indtal varer");
-        mic.setOnClickListener(v -> listen());
-        col.addView(mic);
-
-        result = text(14, Color.WHITE, true);
-        result.setText("Tryk og sig fx\n\"mælk og rugbrød til Netto\"");
-        col.addView(result);
-
-        root.addView(col, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        setContentView(root);
+        buildUi();
+        handleIntent(getIntent(), b == null);
         loadPairing();
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, 9);
     }
 
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        handleIntent(i, true);
+        if (wantVoice && paired()) { wantVoice = false; listen(); }
+        else refresh();
+    }
+
+    @Override
+    protected void onResume() { super.onResume(); refresh(); }
+
+    private void handleIntent(Intent i, boolean fresh) {
+        if (i == null) return;
+        String s = i.getStringExtra("store");
+        if (s != null) { store = s; i.removeExtra("store"); getSystemService(NotificationManager.class).cancel(ArriveService.ID); }
+        if (fresh && i.getComponent() != null && i.getComponent().getClassName().endsWith("VoiceLauncher")) wantVoice = true;
+    }
+
+    // ---------- UI ----------
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     private TextView text(int sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
@@ -89,9 +98,143 @@ public class MainActivity extends Activity {
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
-    /** Henter husstand + nøgle, som telefonen har sendt via Wear Data Layer. */
+    private void buildUi() {
+        scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.BLACK);
+        scroll.setFocusable(true);
+        scroll.setFocusableInTouchMode(true);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setPadding(dp(18), dp(26), dp(18), dp(40));
+
+        title = text(20, CORAL, true);
+        title.setOnClickListener(v -> nextStore());
+        col.addView(title);
+        subtitle = text(12, MUTED, false);
+        subtitle.setOnClickListener(v -> nextStore());
+        col.addView(subtitle);
+
+        list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(8);
+        col.addView(list, lp);
+
+        buyAll = text(14, Color.WHITE, true);
+        buyAll.setBackgroundResource(R.drawable.pill_coral);
+        buyAll.setPadding(dp(12), dp(10), dp(12), dp(10));
+        buyAll.setOnClickListener(v -> buyAll());
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, -2);
+        bl.topMargin = dp(10);
+        col.addView(buyAll, bl);
+
+        TextView mic = text(26, Color.WHITE, false);
+        mic.setText("🎤");
+        mic.setBackgroundResource(R.drawable.pill_violet);
+        mic.setContentDescription("Indtal varer");
+        mic.setOnClickListener(v -> listen());
+        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(dp(64), dp(64));
+        ml.topMargin = dp(12);
+        col.addView(mic, ml);
+
+        status = text(12, MUTED, false);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2);
+        sl.topMargin = dp(8);
+        col.addView(status, sl);
+
+        scroll.addView(col);
+        setContentView(scroll);
+        scroll.requestFocus(); // drejekrans/rotary scroller listen
+        title.setText("Shopping");
+        subtitle.setText("Henter listen…");
+        buyAll.setVisibility(View.GONE);
+    }
+
+    private void render() {
+        list.removeAllViews();
+        armedBuyAll = false;
+        if (stores.length() == 0) {
+            title.setText("Listen er tom");
+            subtitle.setText("Tryk på mikrofonen for at tilføje");
+            buyAll.setVisibility(View.GONE);
+            return;
+        }
+        if (store == null || indexOfStore(store) < 0) {
+            String last = prefs.getString("lastStore", "");
+            store = indexOfStore(last) >= 0 ? last : stores.optJSONObject(0).optString("key");
+        }
+        prefs.edit().putString("lastStore", store).apply();
+        JSONObject st = stores.optJSONObject(indexOfStore(store));
+        title.setText(st.optString("name"));
+        int left = st.optInt("count");
+        subtitle.setText(left + " tilbage" + (stores.length() > 1 ? " · tryk for anden butik" : ""));
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (!store.equals(it.optString("store"))) continue;
+            list.addView(row(it));
+        }
+        // Varer fra "Hvilken som helst butik" vises også under en rigtig butik
+        if (!"any".equals(store)) {
+            boolean header = false;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (!"any".equals(it.optString("store"))) continue;
+                if (!header) { TextView h = text(11, VIOLET, true); h.setText("+ hvor som helst"); h.setPadding(0, dp(8), 0, dp(2)); list.addView(h); header = true; }
+                list.addView(row(it));
+            }
+        }
+        buyAll.setText("Alt købt i " + st.optString("name"));
+        buyAll.setVisibility(View.VISIBLE);
+    }
+
+    private View row(JSONObject it) {
+        boolean done = it.optBoolean("checked");
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setBackgroundResource(R.drawable.row_bg);
+        r.setPadding(dp(12), dp(10), dp(12), dp(10));
+        TextView box = text(18, done ? CORAL : MUTED, true);
+        box.setText(done ? "✓" : "○");
+        box.setMinWidth(dp(26));
+        r.addView(box);
+        TextView name = text(15, done ? MUTED : TEXT, true);
+        name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        String q = qty(it);
+        name.setText((q.isEmpty() ? "" : q + " ") + it.optString("name"));
+        if (done) name.setPaintFlags(name.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+        LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(0, -2, 1f);
+        nl.leftMargin = dp(8);
+        r.addView(name, nl);
+        r.setOnClickListener(v -> toggle(it));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(6);
+        r.setLayoutParams(lp);
+        return r;
+    }
+
+    private String qty(JSONObject it) {
+        if (it.isNull("qty")) return it.isNull("unit") ? "" : it.optString("unit");
+        double q = it.optDouble("qty");
+        String n = q == Math.floor(q) ? String.valueOf((long) q) : String.valueOf(q).replace('.', ',');
+        return n + (it.isNull("unit") ? (q > 1 ? "×" : "") : " " + it.optString("unit"));
+    }
+
+    private int indexOfStore(String key) {
+        for (int i = 0; i < stores.length(); i++) if (stores.optJSONObject(i).optString("key").equals(key)) return i;
+        return -1;
+    }
+    private void nextStore() {
+        if (stores.length() < 2) return;
+        int i = (indexOfStore(store) + 1) % stores.length();
+        store = stores.optJSONObject(i).optString("key");
+        render();
+        scroll.scrollTo(0, 0);
+    }
+
+    // ---------- Parring med telefonen ----------
     private void loadPairing() {
         Wearable.getDataClient(this).getDataItems(Uri.parse("wear://*/shopping/pair")).addOnSuccessListener(buf -> {
             long best = -1;
@@ -104,19 +247,111 @@ public class MainActivity extends Activity {
                 }
             }
             buf.release();
-            showStatus();
-        }).addOnFailureListener(e -> showStatus());
+            afterPairing();
+        }).addOnFailureListener(e -> afterPairing());
     }
-
+    private void afterPairing() {
+        if (!paired()) {
+            title.setText("Ikke forbundet");
+            subtitle.setText("Telefon: Shopping → Indstillinger → Ur → Forbind ur");
+            return;
+        }
+        if (wantVoice) { wantVoice = false; listen(); }
+        refresh();
+    }
     private boolean paired() { return !prefs.getString("token", "").isEmpty() && !prefs.getString("hid", "").isEmpty(); }
-    private void showStatus() {
-        status.setText(paired() ? "Shopping" : "Ikke forbundet");
-        if (!paired()) result.setText("Åbn Shopping på telefonen →\nIndstillinger → Ur → Forbind");
+
+    // ---------- Netværk ----------
+    interface Done { void run(int code, JSONObject r); }
+    private void call(String path, JSONObject extra, Done done) {
+        new Thread(() -> {
+            int code = 0; JSONObject r = new JSONObject();
+            try {
+                String worker = prefs.getString("worker", "");
+                if (worker.isEmpty()) worker = DEFAULT_WORKER;
+                HttpURLConnection con = (HttpURLConnection) new URL(worker + path).openConnection();
+                con.setRequestMethod("POST"); con.setDoOutput(true);
+                con.setConnectTimeout(15000); con.setReadTimeout(20000);
+                con.setRequestProperty("Content-Type", "application/json");
+                JSONObject body = extra != null ? extra : new JSONObject();
+                body.put("hid", prefs.getString("hid", "")); body.put("token", prefs.getString("token", ""));
+                body.put("name", prefs.getString("name", ""));
+                try (OutputStream os = con.getOutputStream()) { os.write(body.toString().getBytes("UTF-8")); }
+                code = con.getResponseCode();
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(code < 400 ? con.getInputStream() : con.getErrorStream(), "UTF-8"))) {
+                    String l; while ((l = br.readLine()) != null) sb.append(l);
+                }
+                r = new JSONObject(sb.toString());
+            } catch (Exception e) { code = 0; }
+            final int c = code; final JSONObject res = r;
+            ui.post(() -> done.run(c, res));
+        }).start();
     }
 
+    private void refresh() {
+        if (!paired()) return;
+        call("/watch/list", null, (code, r) -> {
+            if (code == 200) {
+                items = r.optJSONArray("items") != null ? r.optJSONArray("items") : new JSONArray();
+                stores = r.optJSONArray("stores") != null ? r.optJSONArray("stores") : new JSONArray();
+                status.setText("");
+                render();
+            } else if (code == 503) {
+                title.setText("Shopping");
+                subtitle.setText("Tal for at tilføje varer");
+                status.setText("Listen på uret er ikke slået til endnu");
+            } else if (code == 403) {
+                title.setText("Ikke forbundet");
+                subtitle.setText("Forbind uret igen fra telefonen");
+            } else status.setText("Ingen forbindelse");
+        });
+    }
+
+    private void toggle(JSONObject it) {
+        boolean now = !it.optBoolean("checked");
+        try { it.put("checked", now); } catch (Exception ignored) {}
+        buzz(20);
+        recount();
+        render();
+        JSONObject b = new JSONObject();
+        try { b.put("id", it.optString("id")); b.put("checked", now); } catch (Exception ignored) {}
+        call("/watch/toggle", b, (code, r) -> {
+            if (code != 200) {
+                try { it.put("checked", !now); } catch (Exception ignored) {}
+                recount(); render();
+                status.setText("Kunne ikke gemme – prøv igen");
+            }
+        });
+    }
+    private void recount() {
+        for (int s = 0; s < stores.length(); s++) {
+            JSONObject st = stores.optJSONObject(s);
+            int n = 0;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (st.optString("key").equals(it.optString("store")) && !it.optBoolean("checked")) n++;
+            }
+            try { st.put("count", n); } catch (Exception ignored) {}
+        }
+    }
+
+    private void buyAll() {
+        if (!armedBuyAll) { armedBuyAll = true; buyAll.setText("Tryk igen for at bekræfte"); return; }
+        armedBuyAll = false;
+        buyAll.setText("Gemmer…");
+        JSONObject b = new JSONObject();
+        try { b.put("store", store); } catch (Exception ignored) {}
+        call("/watch/buyall", b, (code, r) -> {
+            if (code == 200) { buzz(60); status.setText("✓ Alt købt"); store = null; refresh(); }
+            else { status.setText("Kunne ikke gemme – prøv igen"); render(); }
+        });
+    }
+
+    // ---------- Tale ----------
     private void listen() {
         if (busy) return;
-        if (!paired()) { loadPairing(); showStatus(); return; }
+        if (!paired()) { loadPairing(); return; }
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "da-DK");
@@ -124,13 +359,10 @@ public class MainActivity extends Activity {
         try { startActivityForResult(i, REQ_SPEECH); }
         catch (ActivityNotFoundException e) { remoteInput(); }
     }
-
-    /** Reserve: urets eget input (tale/tastatur), hvis der ikke er en talegenkender. */
     private void remoteInput() {
         RemoteInput ri = new RemoteInput.Builder("text").setLabel("Hvad mangler I?").build();
         Intent i = RemoteInputIntentHelper.createActionRemoteInputIntent();
-        ArrayList<RemoteInput> list = new ArrayList<>(Collections.singletonList(ri));
-        RemoteInputIntentHelper.putRemoteInputsExtra(i, list);
+        RemoteInputIntentHelper.putRemoteInputsExtra(i, new ArrayList<>(Collections.singletonList(ri)));
         startActivityForResult(i, REQ_REMOTE);
     }
 
@@ -151,57 +383,33 @@ public class MainActivity extends Activity {
 
     private void send(String text) {
         busy = true;
-        result.setText("„" + text + "“\nSender…");
-        new Thread(() -> {
-            String msg;
-            try {
-                String worker = prefs.getString("worker", "");
-                if (worker.isEmpty()) worker = DEFAULT_WORKER;
-                HttpURLConnection con = (HttpURLConnection) new URL(worker + "/watch/add").openConnection();
-                con.setRequestMethod("POST"); con.setDoOutput(true);
-                con.setConnectTimeout(15000); con.setReadTimeout(20000);
-                con.setRequestProperty("Content-Type", "application/json");
-                JSONObject body = new JSONObject();
-                body.put("hid", prefs.getString("hid", "")); body.put("token", prefs.getString("token", ""));
-                body.put("name", prefs.getString("name", "")); body.put("text", text);
-                try (OutputStream os = con.getOutputStream()) { os.write(body.toString().getBytes("UTF-8")); }
-                int code = con.getResponseCode();
-                StringBuilder sb = new StringBuilder();
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(code < 400 ? con.getInputStream() : con.getErrorStream(), "UTF-8"))) {
-                    String l; while ((l = br.readLine()) != null) sb.append(l);
+        status.setText("„" + text + "“ – sender…");
+        JSONObject b = new JSONObject();
+        try { b.put("text", text); } catch (Exception ignored) {}
+        call("/watch/add", b, (code, r) -> {
+            busy = false;
+            if (code == 200) {
+                JSONArray added = r.optJSONArray("added");
+                if (added == null || added.length() == 0) { status.setText("Fandt ingen varer i „" + text + "“"); return; }
+                StringBuilder s = new StringBuilder("✓ ");
+                for (int i = 0; i < added.length() && i < 4; i++) {
+                    JSONObject a = added.optJSONObject(i);
+                    if (i > 0) s.append(", ");
+                    s.append(a.optString("name")).append(" → ").append(a.optString("storeName"));
                 }
-                JSONObject r = new JSONObject(sb.toString());
-                if (code >= 400) msg = code == 403 ? "Uret skal forbindes igen fra telefonen" : "Fejl: " + r.optString("error", "" + code);
-                else {
-                    JSONArray added = r.optJSONArray("added");
-                    if (added == null || added.length() == 0) msg = "Fandt ingen varer i\n„" + text + "“";
-                    else {
-                        StringBuilder s = new StringBuilder("✓ ");
-                        for (int i = 0; i < added.length() && i < 5; i++) {
-                            JSONObject a = added.getJSONObject(i);
-                            if (i > 0) s.append("\n");
-                            s.append(a.optString("name")).append(" → ").append(a.optString("storeName"));
-                        }
-                        if (added.length() > 5) s.append("\n+").append(added.length() - 5).append(" mere");
-                        msg = s.toString();
-                    }
-                }
-            } catch (Exception e) {
-                msg = "Ingen forbindelse.\nPrøv igen.";
-            }
-            final String m = msg;
-            ui.post(() -> {
-                busy = false;
-                result.setText(m);
-                if (m.startsWith("✓")) buzz();
-            });
-        }).start();
+                if (added.length() > 4) s.append(" +").append(added.length() - 4);
+                status.setText(s.toString());
+                buzz(60);
+                store = added.optJSONObject(0).optString("store");
+                refresh();
+            } else status.setText(code == 403 ? "Forbind uret igen fra telefonen" : "Ingen forbindelse – prøv igen");
+        });
     }
 
-    private void buzz() {
+    private void buzz(int ms) {
         try {
             Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
-            if (v != null) v.vibrate(VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE));
+            if (v != null) v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
         } catch (Exception ignored) {}
     }
 }

@@ -23,6 +23,9 @@ final class Prefs {
     static JSONObject counts(Context c) {
         try { return new JSONObject(p(c).getString("counts", "{}")); } catch (Exception e) { return new JSONObject(); }
     }
+    static JSONObject lists(Context c) {
+        try { return new JSONObject(p(c).getString("lists", "{}")); } catch (Exception e) { return new JSONObject(); }
+    }
     static float radius(Context c) { return p(c).getFloat("radius", 25f); }
     static int dwellMs(Context c) { return p(c).getInt("dwellMs", 120000); }
     static String today() { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()); }

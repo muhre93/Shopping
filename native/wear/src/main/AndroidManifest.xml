@@ -3,6 +3,7 @@
     <uses-feature android:name="android.hardware.type.watch" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries>
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
     </queries>
@@ -13,11 +14,28 @@
         android:theme="@android:style/Theme.DeviceDefault"
         android:allowBackup="false">
         <meta-data android:name="com.google.android.wearable.standalone" android:value="true" />
+
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Ekstra app-indgang til hurtigknappen: åbner og lytter med det samme -->
+        <activity-alias android:name=".VoiceLauncher" android:targetActivity=".MainActivity"
+            android:exported="true" android:label="Shopping tal" android:icon="@drawable/ic_launcher">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <service android:name=".ArriveService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/shopping" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

@@ -13,5 +13,7 @@ public class ActionReceiver extends BroadcastReceiver {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         nm.cancel(Notifier.ID_ARRIVE);
         nm.cancel(Notifier.ID_LEAVE);
+        final PendingResult pr = goAsync();
+        new Thread(() -> { try { Notifier.sendToWatch(c, "/shopping/clear", chain == null ? "" : chain, "", new java.util.ArrayList<>(), 0); } finally { pr.finish(); } }).start();
     }
 }

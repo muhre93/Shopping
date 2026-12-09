@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Telefonen finder uret via denne "capability" og sender butiksbeskeden hertil -->
+    <string-array name="android_wear_capabilities" translatable="false">
+        <item>shopping_watch</item>
+    </string-array>
+</resources>

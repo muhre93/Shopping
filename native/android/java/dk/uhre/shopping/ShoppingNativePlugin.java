@@ -159,7 +159,8 @@ public class ShoppingNativePlugin extends Plugin {
     @PluginMethod
     public void updateCounts(PluginCall call) {
         JSObject counts = call.getObject("counts", new JSObject());
-        Prefs.p(getContext()).edit().putString("counts", counts.toString()).apply();
+        JSObject lists = call.getObject("lists", new JSObject());
+        Prefs.p(getContext()).edit().putString("counts", counts.toString()).putString("lists", lists.toString()).apply();
         call.resolve();
     }
 

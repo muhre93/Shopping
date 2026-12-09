@@ -21,7 +21,10 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors(origin) });
     const url = new URL(req.url);
     if (url.pathname === '/' ) return json({ ok: true, ai: !!env.GEMINI_API_KEY }, 200, origin);
-    if (url.pathname === '/watch/add' && req.method === 'POST') return watchAdd(req, origin);
+    if (url.pathname === '/watch/add' && req.method === 'POST') return watchAdd(req, origin, env);
+    if (url.pathname === '/watch/list' && req.method === 'POST') return watchRoute(req, origin, env, watchList);
+    if (url.pathname === '/watch/toggle' && req.method === 'POST') return watchRoute(req, origin, env, watchToggle);
+    if (url.pathname === '/watch/buyall' && req.method === 'POST') return watchRoute(req, origin, env, watchBuyAll);
     if (url.pathname !== '/parse' || req.method !== 'POST') return json({ error: 'not found' }, 404, origin);
     if (!ALLOWED.some(r => r.test(origin || ''))) return json({ error: 'origin' }, 403, origin);
     if (!env.GEMINI_API_KEY) return json({ error: 'no key' }, 503, origin);
@@ -73,7 +76,7 @@ Sætning: """${text}"""`;
 
 // Uret: tekst → lokal dansk parser → varer skrives direkte i husstandens Firestore.
 // Firestore-reglerne tillader kun oprettelse, når watchToken matcher husstandens nøgle.
-async function watchAdd(req, origin) {
+async function watchAdd(req, origin, env) {
   let b;
   try { b = await req.json(); } catch { return json({ error: 'bad json' }, 400, origin); }
   const hid = String(b.hid || ''), token = String(b.token || ''), text = String(b.text || '').slice(0, 400);
@@ -91,11 +94,117 @@ async function watchAdd(req, origin) {
       addedByName: { stringValue: String(b.name || 'Ur').slice(0, 30) + ' (ur)' },
       addedAt: { integerValue: String(Date.now()) }, viaWatch: { booleanValue: true }, watchToken: { stringValue: token },
     };
-    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents/households/${hid}/items?documentId=${id}&key=${FB_KEY}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: f }) });
+    const bearer = await saAccess(env);
+    const r = await fetch(`${DOCS}/households/${hid}/items?documentId=${id}` + (bearer ? '' : `&key=${FB_KEY}`),
+      { method: 'POST', headers: { 'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer ' + bearer } : {}) }, body: JSON.stringify({ fields: f }) });
     if (r.status === 403 || r.status === 401) return json({ error: 'not paired' }, 403, origin);
     if (!r.ok) return json({ error: 'firestore ' + r.status, added }, 502, origin);
     added.push({ name: a.name, store: a.store, storeName: STORE[a.store]?.short || STORE[a.store]?.name || a.store });
   }
   return json({ added }, 200, origin);
+}
+
+// ---------- Fuld adgang for uret (kræver hemmeligheden FIREBASE_SA = servicekonto-JSON) ----------
+const DOCS = `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents`;
+const DOC_PATH = `projects/${PROJECT}/databases/(default)/documents`;
+let saToken = null, saExp = 0;
+const b64url = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+async function saAccess(env) {
+  if (!env.FIREBASE_SA) return null;
+  if (saToken && Date.now() < saExp - 60000) return saToken;
+  const sa = JSON.parse(env.FIREBASE_SA);
+  const now = Math.floor(Date.now() / 1000);
+  const enc = o => b64url(new TextEncoder().encode(JSON.stringify(o)));
+  const unsigned = enc({ alg: 'RS256', typ: 'JWT' }) + '.' + enc({ iss: sa.client_email, scope: 'https://www.googleapis.com/auth/datastore', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 });
+  const der = Uint8Array.from(atob(sa.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '')), c => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(unsigned)));
+  const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=' + unsigned + '.' + b64url(sig) });
+  const j = await r.json();
+  if (!j.access_token) throw new Error('servicekonto: ' + (j.error_description || j.error || r.status));
+  saToken = j.access_token; saExp = Date.now() + (j.expires_in || 3600) * 1000;
+  return saToken;
+}
+function toFs(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(toFs) } };
+  if (typeof v === 'object') return { mapValue: { fields: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, toFs(x)])) } };
+  return { stringValue: String(v) };
+}
+function fromFs(x) {
+  if (!x) return null;
+  if ('stringValue' in x) return x.stringValue;
+  if ('integerValue' in x) return Number(x.integerValue);
+  if ('doubleValue' in x) return x.doubleValue;
+  if ('booleanValue' in x) return x.booleanValue;
+  if ('nullValue' in x) return null;
+  if ('arrayValue' in x) return (x.arrayValue.values || []).map(fromFs);
+  if ('mapValue' in x) return Object.fromEntries(Object.entries(x.mapValue.fields || {}).map(([k, v]) => [k, fromFs(v)]));
+  return null;
+}
+async function fs(env, path, opts = {}) {
+  const t = await saAccess(env);
+  const r = await fetch(path.startsWith('http') ? path : DOCS + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, ...(opts.headers || {}) } });
+  if (!r.ok) throw new Error('firestore ' + r.status);
+  return r.json();
+}
+async function watchRoute(req, origin, env, fn) {
+  if (!env.FIREBASE_SA) return json({ error: 'setup' }, 503, origin);
+  let b;
+  try { b = await req.json(); } catch { return json({ error: 'bad json' }, 400, origin); }
+  const hid = String(b.hid || ''), token = String(b.token || '');
+  if (!/^[A-Za-z0-9]{10,40}$/.test(hid) || token.length < 20) return json({ error: 'not paired' }, 403, origin);
+  try {
+    const hh = await fs(env, `/households/${hid}`);
+    if (fromFs(hh.fields?.watchToken) !== token) return json({ error: 'not paired' }, 403, origin);
+    return json(await fn(env, hid, b), 200, origin);
+  } catch (e) { return json({ error: String(e.message || e) }, 502, origin); }
+}
+async function openItems(env, hid) {
+  const out = []; let page = '';
+  do {
+    const r = await fs(env, `/households/${hid}/items?pageSize=300${page ? '&pageToken=' + page : ''}`);
+    for (const d of r.documents || []) {
+      const f = Object.fromEntries(Object.entries(d.fields || {}).map(([k, v]) => [k, fromFs(v)]));
+      if (f.bought) continue;
+      out.push({ id: d.name.split('/').pop(), name: f.name, qty: f.qty ?? null, unit: f.unit ?? null, store: f.store || 'any', category: f.category || 'andet', checked: !!f.checked, addedAt: f.addedAt || 0 });
+    }
+    page = r.nextPageToken || '';
+  } while (page);
+  return out;
+}
+const CAT_ORDER = ['frugt', 'brod', 'mejeri', 'kod', 'frost', 'kolonial', 'drikke', 'snacks', 'baby', 'hus', 'pleje', 'dyr', 'andet'];
+async function watchList(env, hid) {
+  const items = await openItems(env, hid);
+  items.sort((a, b) => (a.checked - b.checked) || (CAT_ORDER.indexOf(a.category) - CAT_ORDER.indexOf(b.category)) || (a.addedAt - b.addedAt));
+  const counts = {};
+  items.forEach(i => { if (!i.checked) counts[i.store] = (counts[i.store] || 0) + 1; });
+  const stores = Object.keys(STORE).filter(k => items.some(i => i.store === k))
+    .map(k => ({ key: k, name: STORE[k].short || STORE[k].name, count: counts[k] || 0 }))
+    .sort((a, b) => (a.key === 'any') - (b.key === 'any') || b.count - a.count);
+  return { stores, items: items.map(i => ({ id: i.id, name: i.name, qty: i.qty, unit: i.unit, store: i.store, checked: i.checked })) };
+}
+async function watchToggle(env, hid, b) {
+  const id = String(b.id || ''); if (!/^[A-Za-z0-9_-]{4,60}$/.test(id)) throw new Error('bad id');
+  const checked = !!b.checked;
+  const fields = { checked, checkedBy: checked ? 'watch' : null, checkedByName: checked ? String(b.name || 'Ur').slice(0, 30) : null, checkedAt: checked ? Date.now() : null };
+  const mask = Object.keys(fields).map(k => 'updateMask.fieldPaths=' + k).join('&');
+  await fs(env, `/households/${hid}/items/${id}?${mask}&currentDocument.exists=true`, { method: 'PATCH', body: JSON.stringify({ fields: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, toFs(v)])) }) });
+  return { ok: true };
+}
+async function watchBuyAll(env, hid, b) {
+  const store = String(b.store || '');
+  if (!STORE[store]) throw new Error('bad store');
+  const its = (await openItems(env, hid)).filter(i => i.store === store);
+  if (!its.length) return { ok: true, count: 0 };
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const trip = { id, store, date: Date.now(), by: 'watch', byName: String(b.name || 'Ur').slice(0, 30),
+    items: its.map(i => ({ name: i.name, qty: i.qty, unit: i.unit, category: i.category, from: i.store })) };
+  const writes = [{ update: { name: `${DOC_PATH}/households/${hid}/trips/${id}`, fields: Object.fromEntries(Object.entries(trip).map(([k, v]) => [k, toFs(v)])) } },
+    ...its.map(i => ({ delete: `${DOC_PATH}/households/${hid}/items/${i.id}` }))];
+  await fs(env, `${DOCS}:commit`, { method: 'POST', body: JSON.stringify({ writes }) });
+  return { ok: true, count: its.length };
 }

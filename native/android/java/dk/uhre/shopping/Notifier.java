@@ -40,17 +40,51 @@ final class Notifier {
         return b.setSmallIcon(R.drawable.ic_stat_cart).setColor(0xFFFF6B4A).setAutoCancel(true).setCategory(Notification.CATEGORY_REMINDER);
     }
 
+    /** Kaldes fra en baggrundstråd. Viser varerne og sender samme besked til uret. */
     static void arrive(Context c, String chain, String storeName, int n, int any) {
         String name = Prefs.chainName(chain);
+        java.util.List<String> names = new java.util.ArrayList<>();
+        org.json.JSONObject lists = Prefs.lists(c);
+        for (String k : new String[]{ chain, "any" }) {
+            org.json.JSONArray a = lists.optJSONArray(k);
+            for (int i = 0; a != null && i < a.length(); i++) names.add(a.optString(i));
+        }
         String text = n + (n == 1 ? " vare" : " varer") + " på listen" + (any > 0 ? " + " + any + " hvor som helst" : "");
-        Notification no = builder(c)
+        boolean watch = sendToWatch(c, "/shopping/arrive", chain, name, names, n + any);
+        Notification.InboxStyle style = new Notification.InboxStyle().setSummaryText(text);
+        for (int i = 0; i < names.size() && i < 7; i++) style.addLine("• " + names.get(i));
+        if (names.size() > 7) style.addLine("+ " + (names.size() - 7) + " mere");
+        Notification.Builder b = builder(c)
             .setContentTitle("Du er i " + name)
-            .setContentText(text)
+            .setContentText(names.isEmpty() ? text : String.join(", ", names))
+            .setStyle(style)
             .setContentIntent(open(c, chain, "open", 1))
             .addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "Åbn listen", open(c, chain, "open", 2)).build())
-            .addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "Ikke nu i dag", act(c, chain, "snooze", 3)).build())
-            .build();
-        post(c, ID_ARRIVE, no);
+            .addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "Ikke nu i dag", act(c, chain, "snooze", 3)).build());
+        // Har uret Shopping-appen, viser uret sin egen notifikation (der åbner listen på uret) – så ingen dublet
+        if (watch) b.setLocalOnly(true);
+        post(c, ID_ARRIVE, b.build());
+    }
+
+    /** Sender til ure med Shopping-appen. Returnerer true hvis mindst ét ur fik beskeden. */
+    static boolean sendToWatch(Context c, String path, String chain, String name, java.util.List<String> names, int count) {
+        try {
+            org.json.JSONObject d = new org.json.JSONObject();
+            d.put("store", chain); d.put("storeName", name); d.put("count", count);
+            d.put("items", new org.json.JSONArray(names));
+            byte[] data = d.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            com.google.android.gms.wearable.CapabilityInfo info = com.google.android.gms.tasks.Tasks.await(
+                com.google.android.gms.wearable.Wearable.getCapabilityClient(c)
+                    .getCapability("shopping_watch", com.google.android.gms.wearable.CapabilityClient.FILTER_REACHABLE),
+                5, java.util.concurrent.TimeUnit.SECONDS);
+            boolean sent = false;
+            for (com.google.android.gms.wearable.Node node : info.getNodes()) {
+                com.google.android.gms.tasks.Tasks.await(com.google.android.gms.wearable.Wearable.getMessageClient(c)
+                    .sendMessage(node.getId(), path, data), 5, java.util.concurrent.TimeUnit.SECONDS);
+                sent = true;
+            }
+            return sent;
+        } catch (Exception e) { return false; }
     }
 
     static void leave(Context c, String chain) {

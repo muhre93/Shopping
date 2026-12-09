@@ -11,6 +11,11 @@ import org.json.JSONObject;
 public class GeofenceReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent intent) {
+        final PendingResult pr = goAsync();
+        new Thread(() -> { try { handle(c, intent); } catch (Exception ignored) {} finally { pr.finish(); } }).start();
+    }
+
+    private void handle(Context c, Intent intent) {
         GeofencingEvent ev = GeofencingEvent.fromIntent(intent);
         if (ev == null || ev.hasError() || ev.getTriggeringGeofences() == null) return;
         int tr = ev.getGeofenceTransition();
