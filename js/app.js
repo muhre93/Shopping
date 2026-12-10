@@ -541,7 +541,7 @@ async function moveChecked() {
 
 // ---------- Tale ----------
 // Lytter indtil du trykker igen, eller indtil der har været stille i et stykke tid.
-const SILENCE_MS = 3500;      // stilhed efter du har sagt noget → færdig
+const SILENCE_MS = 6000;      // stilhed efter du har sagt noget → færdig
 const NOTHING_MS = 10000;     // intet sagt overhovedet → giv op
 let rec, voice = null;
 function onFab() {

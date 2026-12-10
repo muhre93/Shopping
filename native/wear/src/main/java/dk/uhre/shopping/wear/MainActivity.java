@@ -57,6 +57,9 @@ public class MainActivity extends Activity {
     private JSONArray items = new JSONArray(), stores = new JSONArray();
     private String store;
     private boolean busy, armedBuyAll, wantVoice;
+    // Diktat i flere bidder: uret åbner mikrofonen igen efter hver sætning, indtil du er stille
+    private final ArrayList<String> spoken = new ArrayList<>();
+    private boolean dictating;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -425,10 +428,19 @@ public class MainActivity extends Activity {
     private void listen() {
         if (busy) return;
         if (!paired()) { loadPairing(); return; }
+        if (dictating && !spoken.isEmpty()) { finishDictation(); return; } // tryk igen = færdig
+        spoken.clear();
+        dictating = true;
+        listenOnce();
+    }
+
+    private void listenOnce() {
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "da-DK");
-        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Hvad mangler I?");
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, spoken.isEmpty() ? "Hvad mangler I?" : "Mere? (vær stille for at slutte)");
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500);
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000);
         try { startActivityForResult(i, REQ_SPEECH); }
         catch (ActivityNotFoundException e) { remoteInput(); }
     }
@@ -442,7 +454,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (res != RESULT_OK || data == null) return;
+        if (res != RESULT_OK || data == null) {
+            // Ingen tale / annulleret: send det, der er sagt indtil nu
+            if (dictating) finishDictation();
+            return;
+        }
         String text = null;
         if (req == REQ_SPEECH) {
             ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
@@ -451,7 +467,20 @@ public class MainActivity extends Activity {
             Bundle b = RemoteInput.getResultsFromIntent(data);
             if (b != null && b.getCharSequence("text") != null) text = b.getCharSequence("text").toString();
         }
-        if (text != null && !text.trim().isEmpty()) send(text.trim());
+        if (text == null || text.trim().isEmpty()) { if (dictating) finishDictation(); return; }
+        if (req == REQ_REMOTE) { dictating = false; send(text.trim()); return; } // tastatur/diktat: send med det samme
+        spoken.add(text.trim());
+        status.setText("„" + String.join(", ", spoken) + "“\nSig mere – eller vær stille");
+        // Åbn mikrofonen igen, så man kan sige flere ting
+        ui.postDelayed(this::listenOnce, 250);
+    }
+
+    private void finishDictation() {
+        dictating = false;
+        if (spoken.isEmpty()) { status.setText(""); return; }
+        String all = String.join(", ", spoken);
+        spoken.clear();
+        send(all);
     }
 
     private void send(String text) {
