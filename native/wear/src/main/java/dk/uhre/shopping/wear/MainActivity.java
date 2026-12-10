@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout list;
-    private TextView title, subtitle, status, buyAll;
+    private TextView title, subtitle, status, buyAll, autoBtn;
     private ScrollView scroll;
     private JSONArray items = new JSONArray(), stores = new JSONArray();
     private String store;
@@ -85,7 +85,8 @@ public class MainActivity extends Activity {
         if (i == null) return;
         String s = i.getStringExtra("store");
         if (s != null) { store = s; i.removeExtra("store"); getSystemService(NotificationManager.class).cancel(ArriveService.ID); }
-        if (fresh && i.getComponent() != null && i.getComponent().getClassName().endsWith("VoiceLauncher")) wantVoice = true;
+        // "Lyt ved start": hurtigknappen åbner appen og den begynder at lytte med det samme (ikke fra notifikationer)
+        else if (fresh && prefs.getBoolean("autoListen", false)) wantVoice = true;
     }
 
     // ---------- UI ----------
@@ -110,10 +111,10 @@ public class MainActivity extends Activity {
         col.setPadding(dp(18), dp(26), dp(18), dp(40));
 
         title = text(20, CORAL, true);
-        title.setOnClickListener(v -> nextStore());
+        title.setOnClickListener(v -> toOverview());
         col.addView(title);
         subtitle = text(12, MUTED, false);
-        subtitle.setOnClickListener(v -> nextStore());
+        subtitle.setOnClickListener(v -> toOverview());
         col.addView(subtitle);
 
         list = new LinearLayout(this);
@@ -144,12 +145,26 @@ public class MainActivity extends Activity {
         sl.topMargin = dp(8);
         col.addView(status, sl);
 
+        autoBtn = text(11, MUTED, false);
+        autoBtn.setPadding(dp(8), dp(10), dp(8), dp(4));
+        autoBtn.setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean("autoListen", false);
+            prefs.edit().putBoolean("autoListen", on).apply();
+            showAuto();
+        });
+        col.addView(autoBtn, new LinearLayout.LayoutParams(-1, -2));
+        showAuto();
+
         scroll.addView(col);
         setContentView(scroll);
         scroll.requestFocus(); // drejekrans/rotary scroller listen
         title.setText("Shopping");
         subtitle.setText("Henter listen…");
         buyAll.setVisibility(View.GONE);
+    }
+
+    private void showAuto() {
+        autoBtn.setText("Lyt ved start: " + (prefs.getBoolean("autoListen", false) ? "til" : "fra"));
     }
 
     private void render() {
@@ -161,15 +176,46 @@ public class MainActivity extends Activity {
             buyAll.setVisibility(View.GONE);
             return;
         }
-        if (store == null || indexOfStore(store) < 0) {
-            String last = prefs.getString("lastStore", "");
-            store = indexOfStore(last) >= 0 ? last : stores.optJSONObject(0).optString("key");
+        if (store != null && indexOfStore(store) < 0) store = null;
+        if (store == null && stores.length() == 1) store = stores.optJSONObject(0).optString("key");
+        if (store == null) renderOverview(); else renderStore();
+    }
+
+    /** Overblik: alle butikker med antal varer. Tryk for at åbne. */
+    private void renderOverview() {
+        int total = 0;
+        for (int i = 0; i < stores.length(); i++) total += stores.optJSONObject(i).optInt("count");
+        title.setText("Indkøb");
+        subtitle.setText(total + (total == 1 ? " vare" : " varer") + " i alt");
+        buyAll.setVisibility(View.GONE);
+        for (int i = 0; i < stores.length(); i++) {
+            JSONObject st = stores.optJSONObject(i);
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setBackgroundResource(R.drawable.row_bg);
+            r.setPadding(dp(14), dp(12), dp(14), dp(12));
+            TextView name = text(16, TEXT, true);
+            name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            name.setText(st.optString("name"));
+            r.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView n = text(15, "any".equals(st.optString("key")) ? VIOLET : CORAL, true);
+            n.setText(String.valueOf(st.optInt("count")));
+            r.addView(n);
+            String key = st.optString("key");
+            r.setOnClickListener(v -> { store = key; render(); scroll.scrollTo(0, 0); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = dp(6);
+            list.addView(r, lp);
         }
+    }
+
+    private void renderStore() {
         prefs.edit().putString("lastStore", store).apply();
         JSONObject st = stores.optJSONObject(indexOfStore(store));
         title.setText(st.optString("name"));
         int left = st.optInt("count");
-        subtitle.setText(left + " tilbage" + (stores.length() > 1 ? " · tryk for anden butik" : ""));
+        subtitle.setText(left + " tilbage" + (stores.length() > 1 ? " · ‹ alle butikker" : ""));
         for (int i = 0; i < items.length(); i++) {
             JSONObject it = items.optJSONObject(i);
             if (!store.equals(it.optString("store"))) continue;
@@ -189,13 +235,24 @@ public class MainActivity extends Activity {
         buyAll.setVisibility(View.VISIBLE);
     }
 
+    private void toOverview() {
+        if (store == null || stores.length() < 2) return;
+        store = null; render(); scroll.scrollTo(0, 0);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (store != null && stores.length() > 1) { toOverview(); return; }
+        super.onBackPressed();
+    }
+
     private View row(JSONObject it) {
         boolean done = it.optBoolean("checked");
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setBackgroundResource(R.drawable.row_bg);
-        r.setPadding(dp(12), dp(10), dp(12), dp(10));
+        r.setPadding(dp(12), dp(8), dp(4), dp(8));
         TextView box = text(18, done ? CORAL : MUTED, true);
         box.setText(done ? "✓" : "○");
         box.setMinWidth(dp(26));
@@ -208,11 +265,35 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(0, -2, 1f);
         nl.leftMargin = dp(8);
         r.addView(name, nl);
+        // Lille kryds: første tryk "Slet?", andet tryk sletter
+        TextView del = text(14, MUTED, true);
+        del.setText("✕");
+        del.setGravity(Gravity.CENTER);
+        del.setContentDescription("Slet " + it.optString("name"));
+        del.setOnClickListener(v -> {
+            if (!"Slet?".contentEquals(del.getText())) { del.setText("Slet?"); del.setTextColor(CORAL); ui.postDelayed(() -> { del.setText("✕"); del.setTextColor(MUTED); }, 3000); return; }
+            delete(it);
+        });
+        r.addView(del, new LinearLayout.LayoutParams(dp(52), dp(40)));
         r.setOnClickListener(v -> toggle(it));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(6);
         r.setLayoutParams(lp);
         return r;
+    }
+
+    private void delete(JSONObject it) {
+        JSONArray keep = new JSONArray();
+        for (int i = 0; i < items.length(); i++) if (items.optJSONObject(i) != it) keep.put(items.optJSONObject(i));
+        JSONArray before = items;
+        items = keep;
+        buzz(20); recount(); render();
+        JSONObject b = new JSONObject();
+        try { b.put("id", it.optString("id")); } catch (Exception ignored) {}
+        call("/watch/delete", b, (code, r) -> {
+            if (code == 200) status.setText("Slettet: " + it.optString("name"));
+            else { items = before; recount(); render(); status.setText("Kunne ikke slette – prøv igen"); }
+        });
     }
 
     private String qty(JSONObject it) {
@@ -226,14 +307,6 @@ public class MainActivity extends Activity {
         for (int i = 0; i < stores.length(); i++) if (stores.optJSONObject(i).optString("key").equals(key)) return i;
         return -1;
     }
-    private void nextStore() {
-        if (stores.length() < 2) return;
-        int i = (indexOfStore(store) + 1) % stores.length();
-        store = stores.optJSONObject(i).optString("key");
-        render();
-        scroll.scrollTo(0, 0);
-    }
-
     // ---------- Parring med telefonen ----------
     private void loadPairing() {
         Wearable.getDataClient(this).getDataItems(Uri.parse("wear://*/shopping/pair")).addOnSuccessListener(buf -> {

@@ -25,6 +25,7 @@ export default {
     if (url.pathname === '/watch/list' && req.method === 'POST') return watchRoute(req, origin, env, watchList);
     if (url.pathname === '/watch/toggle' && req.method === 'POST') return watchRoute(req, origin, env, watchToggle);
     if (url.pathname === '/watch/buyall' && req.method === 'POST') return watchRoute(req, origin, env, watchBuyAll);
+    if (url.pathname === '/watch/delete' && req.method === 'POST') return watchRoute(req, origin, env, watchDelete);
     if (url.pathname !== '/parse' || req.method !== 'POST') return json({ error: 'not found' }, 404, origin);
     if (!ALLOWED.some(r => r.test(origin || ''))) return json({ error: 'origin' }, 403, origin);
     if (!env.GEMINI_API_KEY) return json({ error: 'no key' }, 503, origin);
@@ -207,4 +208,10 @@ async function watchBuyAll(env, hid, b) {
     ...its.map(i => ({ delete: `${DOC_PATH}/households/${hid}/items/${i.id}` }))];
   await fs(env, `${DOCS}:commit`, { method: 'POST', body: JSON.stringify({ writes }) });
   return { ok: true, count: its.length };
+}
+
+async function watchDelete(env, hid, b) {
+  const id = String(b.id || ''); if (!/^[A-Za-z0-9_-]{4,60}$/.test(id)) throw new Error('bad id');
+  await fs(env, `/households/${hid}/items/${id}`, { method: 'DELETE' });
+  return { ok: true };
 }
