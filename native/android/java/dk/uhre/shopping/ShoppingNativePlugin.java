@@ -33,11 +33,33 @@ import org.json.JSONObject;
     permissions = {
         @Permission(alias = "location", strings = { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION }),
         @Permission(alias = "background", strings = { Manifest.permission.ACCESS_BACKGROUND_LOCATION }),
-        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS }),
+        @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO })
     }
 )
 public class ShoppingNativePlugin extends Plugin {
     private JSObject pendingLaunch;
+    private Voice voice;
+
+    // ---------- Tale ----------
+    @PluginMethod
+    public void voiceStart(PluginCall call) {
+        if (!granted(Manifest.permission.RECORD_AUDIO)) { requestPermissionForAlias("microphone", call, "micCallback"); return; }
+        if (!Voice.available(getContext())) { call.reject("Talegenkendelse findes ikke på telefonen"); return; }
+        if (voice == null) voice = new Voice(getContext(), (type, text) -> {
+            JSObject d = new JSObject(); d.put("type", type); d.put("text", text);
+            notifyListeners("voice", d);
+        });
+        voice.start();
+        call.resolve();
+    }
+    @PermissionCallback
+    private void micCallback(PluginCall call) {
+        if (granted(Manifest.permission.RECORD_AUDIO)) voiceStart(call);
+        else call.reject("perm");
+    }
+    @PluginMethod
+    public void voiceStop(PluginCall call) { if (voice != null) voice.stop(); call.resolve(); }
 
     @Override
     public void load() {

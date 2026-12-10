@@ -3,7 +3,7 @@ import { STORES, STORE, storeName, CATEGORIES, CAT, DEFAULT_ORDER, guessCategory
 import { smartParse } from './parser.js';
 import { backend, subscribe, newId, getDoc, NATIVE } from './data.js';
 const SN = NATIVE ? window.Capacitor.Plugins.ShoppingNative : null;           // vores egen Android-plugin
-const NSR = NATIVE ? window.Capacitor.Plugins.SpeechRecognition : null;        // native talegenkendelse
+const NSR = NATIVE ? SN : null;                                                  // egen native talegenkendelse (i ShoppingNative)
 const WORKER = 'https://markedsdag-ai.muhre93.workers.dev';
 const APK_URL = 'https://github.com/muhre93/Shopping/releases/latest';
 import { detectCurrentStore } from './geo.js';
@@ -176,7 +176,7 @@ async function applyInsets() {
   } catch {}
 }
 async function nativeBoot() {
-  if (NSR && localStorage.getItem('md_mic_ok') === '1') nativeVoiceSetup().catch(() => {});
+  if (NSR) nativeVoiceSetup();
   setTimeout(applyInsets, 800);
   SN.addListener('launch', handleLaunch);
   try { handleLaunch(await SN.getLaunch()); } catch {}
@@ -253,7 +253,8 @@ function renderList() {
       body += groupsHtml(its, st, true);
     }
     const checked = items.filter(i => i.checked).length;
-    if (checked) body += `<button class="big-btn ghost" id="moveChecked"><i class="ti ti-check"></i> Flyt ${checked} afkrydsede til købt</button>`;
+    if (checked) body += `<div style="display:flex;gap:8px"><button class="big-btn ghost" id="moveChecked" style="flex:2"><i class="ti ti-check"></i> Flyt ${checked} til købt</button>
+      <button class="big-btn ghost" id="delChecked" style="flex:1"><i class="ti ti-trash"></i> Slet ${checked}</button></div>`;
     body += `<button class="big-btn ghost small" id="clearList"><i class="ti ti-trash"></i> Slet hele indkøbslisten</button>`;
   } else {
     const its = items.filter(i => i.store === f);
@@ -262,6 +263,8 @@ function renderList() {
       const any = items.filter(i => i.store === 'any');
       if (any.length) body += `<div class="any-box"><h3><i class="ti ti-map-pin"></i> + ${any.length} fra "Hvilken som helst butik"</h3>${any.sort(byChecked).map(itemHtml).join('')}</div>`;
     }
+    const chk = items.filter(i => i.checked && (i.store === f || (f !== 'any' && i.store === 'any'))).length;
+    if (chk) body += `<button class="big-btn ghost small" id="delChecked"><i class="ti ti-trash"></i> Slet ${chk} afkrydsede</button>`;
     if (its.length) body += `<button class="big-btn" id="buyAll"><i class="ti ti-shopping-cart-check"></i> Alt købt i ${esc(storeName(f))}</button>
       <button class="big-btn ghost small" id="clearList"><i class="ti ti-trash"></i> Slet listen til ${esc(storeName(f))}</button>`;
   }
@@ -294,6 +297,7 @@ function renderList() {
   $('#buyAll') && ($('#buyAll').onclick = () => buyAll(f));
   $('#moveChecked') && ($('#moveChecked').onclick = moveChecked);
   $('#clearList') && ($('#clearList').onclick = () => clearList(f));
+  $('#delChecked') && ($('#delChecked').onclick = () => deleteChecked(f));
 }
 const byChecked = (a, b) => (a.checked - b.checked) || (a.addedAt - b.addedAt);
 function groupsHtml(its, store, compact) {
@@ -502,6 +506,14 @@ function tripSheet(id) {
   });
 }
 
+// Slet de afkrydsede varer (uden at gemme dem som købt). Kan fortrydes.
+function deleteChecked(store) {
+  const its = openItems().filter(i => i.checked && (store === 'all' || i.store === store || (store !== 'any' && i.store === 'any')));
+  if (!its.length) return;
+  its.forEach(i => backend.remove('items', i.id));
+  toast(`${its.length} ${its.length === 1 ? 'vare' : 'varer'} slettet`, () => its.forEach(i => backend.set('items', i.id, i)), 6000);
+}
+
 // Slet en hel liste (én butik eller alt) – uden at gemme som købt. Kan fortrydes.
 function clearList(store) {
   const its = openItems().filter(i => store === 'all' || i.store === store);
@@ -545,50 +557,30 @@ function onFab() {
   armTimer();
 }
 // Android-appen: telefonens egen talegenkendelse (WebView har ingen)
-// Lyttere og tilladelse sættes op én gang – så starter mikrofonen hurtigere næste gang
-let nsrReady = null;
+// Android: egen talegenkendelse i ShoppingNative. Den samler selv teksten og lytter videre gennem pauser.
+let nsrHooked = false;
 function nativeVoiceSetup() {
-  if (nsrReady) return nsrReady;
-  nsrReady = (async () => {
-    if (localStorage.getItem('md_mic_ok') !== '1') {
-      let p = await NSR.checkPermissions();
-      if (p.speechRecognition !== 'granted') p = await NSR.requestPermissions();
-      if (p.speechRecognition !== 'granted') { nsrReady = null; throw new Error('perm'); }
-      localStorage.setItem('md_mic_ok', '1');
+  if (nsrHooked) return;
+  nsrHooked = true;
+  SN.addListener('voice', d => {
+    if (!voice?.native) return;
+    if (d.type === 'ready') { setVoiceReady(); return; }
+    if (d.type === 'error') {
+      if (d.text === 'perm') { finishVoice(false); toast('Giv appen lov til at bruge mikrofonen'); }
+      else if (d.text === 'network') toast('Talegenkendelsen mangler net');
+      return;
     }
-    await NSR.addListener('partialResults', d => {
-      if (!voice?.native) return;
-      const t = ((d.matches && d.matches[0]) || '').trim();
-      if (!t) return;
-      // Androids endelige resultat kan komme EFTER at lytningen er genstartet og gentage det sidste stykke
-      // ("gammel" → "gammel Knas"): så erstattes det sidste stykke i stedet for at blive tilføjet igen.
-      const segs = voice.segments;
-      if (!voice.session && segs.length && t.toLowerCase().startsWith(segs[segs.length - 1].toLowerCase())) segs.pop();
-      voice.session = t; voice.said = true; updateVoice(); armTimer();
-    });
-    await NSR.addListener('listeningState', d => {
-      if (!voice?.native) return;
-      if (d.status === 'started') { voice.live = true; setVoiceReady(); return; }
-      if (d.status !== 'stopped') return;
-      // Android stopper efter en kort pause – gem det sagte og lyt videre
-      if (voice.session) voice.segments.push(voice.session);
-      voice.session = '';
-      setTimeout(() => { if (voice?.native) nativeListen(); }, 120);
-    });
-  })();
-  return nsrReady;
+    if (d.type === 'end') { voice.session = d.text || voice.session; finishVoice(true, true); return; }
+    if (d.text) { voice.session = d.text; voice.said = true; updateVoice(); armTimer(); }
+  });
 }
 async function startNative() {
-  voice = { segments: [], session: '', timer: null, said: false, native: true, live: false,
-    get committed() { return this.segments.join(', '); } };
+  voice = { committed: '', session: '', timer: null, said: false, native: true };
   showVoice(true);
   armTimer();
-  try { await nativeVoiceSetup(); }
-  catch { finishVoice(false); return toast('Giv appen lov til at bruge mikrofonen'); }
-  nativeListen();
-}
-function nativeListen() {
-  NSR.start({ language: 'da-DK', maxResults: 1, partialResults: true, popup: false }).catch(() => {});
+  nativeVoiceSetup();
+  try { await SN.voiceStart(); }
+  catch (e) { finishVoice(false); toast(/perm/.test(e?.message || '') ? 'Giv appen lov til at bruge mikrofonen' : (e?.message || 'Talegenkendelse virker ikke')); }
 }
 function startRec(SR) {
   rec = new SR();
@@ -640,12 +632,20 @@ function showVoice(waiting) {
   $('#vCancel').onclick = () => finishVoice(false);
 }
 function updateVoice() { const el = $('#vText'); if (el) { el.textContent = voiceText(); el.classList.add('has'); } }
-function finishVoice(submit) {
+function finishVoice(submit, fromNative) {
   if (!voice) return;
+  if (voice.native && submit && !fromNative && !voice.stopping) {
+    // Hent den endelige tekst fra Android først
+    voice.stopping = true;
+    clearTimeout(voice.timer);
+    SN.voiceStop().catch(() => {});
+    voice.timer = setTimeout(() => finishVoice(true, true), 1200);
+    return;
+  }
   const text = voiceText();
   clearTimeout(voice.timer);
   voice = null;
-  if (NSR) { try { NSR.stop(); } catch {} }
+  if (NSR) { if (!fromNative) { try { SN.voiceStop(); } catch {} } }
   else { try { rec.onend = null; rec.stop(); } catch {} }
   $('.voice')?.remove();
   const fab = $('#fab'); fab.classList.remove('listening'); fab.innerHTML = '<i class="ti ti-microphone"></i>';
