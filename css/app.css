@@ -161,6 +161,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--violet); }
 body:has(.sheet-bg) .toast { top: calc(14px + max(env(safe-area-inset-top), var(--sat, 0px))); bottom: auto; }
 .voice { position: fixed; left: 12px; right: 12px; bottom: calc(var(--nav-h) + 26px + max(env(safe-area-inset-bottom), var(--sab, 0px))); z-index: 30; max-width: 536px; margin: 0 auto; background: var(--ink); color: var(--bg); border-radius: 22px; padding: 14px 16px; animation: up .2s; }
 .voice-head { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 14px; }
+.rec-dot.wait { background: var(--ink-3); }
+#vHead { display: flex; align-items: center; gap: 8px; }
 .voice-head button { margin-left: auto; color: var(--bg); opacity: .7; font-weight: 700; font-size: 14px; padding: 6px 8px; }
 .rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--coral); animation: pulse 1s infinite; }
 .voice-text { font-size: 18px; font-weight: 700; margin: 8px 0 6px; opacity: .55; min-height: 26px; }

@@ -176,6 +176,7 @@ async function applyInsets() {
   } catch {}
 }
 async function nativeBoot() {
+  if (NSR && localStorage.getItem('md_mic_ok') === '1') nativeVoiceSetup().catch(() => {});
   setTimeout(applyInsets, 800);
   SN.addListener('launch', handleLaunch);
   try { handleLaunch(await SN.getLaunch()); } catch {}
@@ -544,27 +545,46 @@ function onFab() {
   armTimer();
 }
 // Android-appen: telefonens egen talegenkendelse (WebView har ingen)
+// Lyttere og tilladelse sættes op én gang – så starter mikrofonen hurtigere næste gang
+let nsrReady = null;
+function nativeVoiceSetup() {
+  if (nsrReady) return nsrReady;
+  nsrReady = (async () => {
+    if (localStorage.getItem('md_mic_ok') !== '1') {
+      let p = await NSR.checkPermissions();
+      if (p.speechRecognition !== 'granted') p = await NSR.requestPermissions();
+      if (p.speechRecognition !== 'granted') { nsrReady = null; throw new Error('perm'); }
+      localStorage.setItem('md_mic_ok', '1');
+    }
+    await NSR.addListener('partialResults', d => {
+      if (!voice?.native) return;
+      const t = ((d.matches && d.matches[0]) || '').trim();
+      if (!t) return;
+      // Androids endelige resultat kan komme EFTER at lytningen er genstartet og gentage det sidste stykke
+      // ("gammel" → "gammel Knas"): så erstattes det sidste stykke i stedet for at blive tilføjet igen.
+      const segs = voice.segments;
+      if (!voice.session && segs.length && t.toLowerCase().startsWith(segs[segs.length - 1].toLowerCase())) segs.pop();
+      voice.session = t; voice.said = true; updateVoice(); armTimer();
+    });
+    await NSR.addListener('listeningState', d => {
+      if (!voice?.native) return;
+      if (d.status === 'started') { voice.live = true; setVoiceReady(); return; }
+      if (d.status !== 'stopped') return;
+      // Android stopper efter en kort pause – gem det sagte og lyt videre
+      if (voice.session) voice.segments.push(voice.session);
+      voice.session = '';
+      setTimeout(() => { if (voice?.native) nativeListen(); }, 120);
+    });
+  })();
+  return nsrReady;
+}
 async function startNative() {
-  try {
-    let p = await NSR.checkPermissions();
-    if (p.speechRecognition !== 'granted') p = await NSR.requestPermissions();
-    if (p.speechRecognition !== 'granted') return toast('Giv appen lov til at bruge mikrofonen');
-  } catch {}
-  voice = { committed: '', session: '', timer: null, said: false, native: true, handles: [] };
-  showVoice();
+  voice = { segments: [], session: '', timer: null, said: false, native: true, live: false,
+    get committed() { return this.segments.join(', '); } };
+  showVoice(true);
   armTimer();
-  voice.handles.push(await NSR.addListener('partialResults', d => {
-    if (!voice) return;
-    const t = (d.matches && d.matches[0]) || '';
-    if (t) { voice.session = t; voice.said = true; updateVoice(); armTimer(); }
-  }));
-  voice.handles.push(await NSR.addListener('listeningState', d => {
-    if (!voice || d.status !== 'stopped') return;
-    // Android stopper efter en kort pause – gem det sagte og lyt videre
-    voice.committed = [voice.committed, voice.session].filter(Boolean).join(', ');
-    voice.session = '';
-    setTimeout(() => { if (voice) nativeListen(); }, 150);
-  }));
+  try { await nativeVoiceSetup(); }
+  catch { finishVoice(false); return toast('Giv appen lov til at bruge mikrofonen'); }
   nativeListen();
 }
 function nativeListen() {
@@ -604,13 +624,17 @@ function armTimer() {
   voice.timer = setTimeout(() => finishVoice(true), voice.said ? SILENCE_MS : NOTHING_MS);
 }
 const voiceText = () => [voice.committed, voice.session].filter(Boolean).join(', ').trim();
-function showVoice() {
+function setVoiceReady() {
+  const h = $('#vHead'); if (h) h.innerHTML = '<span class="rec-dot"></span> Lytter…';
+  const t = $('#vText'); if (t && !t.classList.contains('has')) t.textContent = 'Sig fx "mælk og rugbrød til Netto"';
+}
+function showVoice(waiting) {
   $('#fab').classList.add('listening');
   $('#fab').innerHTML = '<i class="ti ti-check"></i>';
   const v = document.createElement('div');
   v.className = 'voice';
-  v.innerHTML = `<div class="voice-head"><span class="rec-dot"></span> Lytter… <button id="vCancel">Annullér</button></div>
-    <div class="voice-text" id="vText">Sig fx "mælk og rugbrød til Netto"</div>
+  v.innerHTML = `<div class="voice-head"><span id="vHead">${waiting ? '<span class="rec-dot wait"></span> Gør klar…' : '<span class="rec-dot"></span> Lytter…'}</span> <button id="vCancel">Annullér</button></div>
+    <div class="voice-text" id="vText">${waiting ? 'Vent på bippet…' : 'Sig fx "mælk og rugbrød til Netto"'}</div>
     <div class="voice-tip">Tryk på ✓ når du er færdig, eller hold en lille pause.</div>`;
   document.body.appendChild(v);
   $('#vCancel').onclick = () => finishVoice(false);
@@ -620,7 +644,6 @@ function finishVoice(submit) {
   if (!voice) return;
   const text = voiceText();
   clearTimeout(voice.timer);
-  (voice.handles || []).forEach(h => { try { h.remove(); } catch {} });
   voice = null;
   if (NSR) { try { NSR.stop(); } catch {} }
   else { try { rec.onend = null; rec.stop(); } catch {} }
