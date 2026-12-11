@@ -50,8 +50,8 @@ jobs:
       - name: Saml APK'er
         run: |
           mkdir -p out
-          cp android/app/build/outputs/apk/release/*.apk out/Shopping.apk
-          cp android/wear/build/outputs/apk/release/*.apk out/Shopping-ur.apk
+          cp android/app/build/outputs/apk/release/*.apk out/Indkob.apk
+          cp android/wear/build/outputs/apk/release/*.apk out/Indkob-ur.apk
           ls -la out
 
       - uses: actions/upload-artifact@v4
@@ -61,11 +61,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-${{ github.run_number }}
-          name: Shopping Android ${{ github.run_number }}
+          name: Indkøb Android ${{ github.run_number }}
           make_latest: true
           body: |
-            **Shopping.apk** – installér på telefonen.
-            **Shopping-ur.apk** – installér på Galaxy Watch (se README).
+            **Indkob.apk** – installér på telefonen.
+            **Indkob-ur.apk** – installér på Galaxy Watch (se README).
           files: |
-            out/Shopping.apk
-            out/Shopping-ur.apk
+            out/Indkob.apk
+            out/Indkob-ur.apk

@@ -42,7 +42,7 @@ import java.util.Collections;
 
 /**
  * Ur-app: indkøbslisten for én butik ad gangen, tryk for at krydse af, "Alt købt" og mikrofon.
- * Åbnes den via "Shopping tal" (hurtigknappen), begynder den at lytte med det samme.
+ * Med "Lyt ved start" begynder den at lytte, så snart den åbnes (fx fra hurtigknappen).
  */
 public class MainActivity extends Activity {
     static final String DEFAULT_WORKER = "https://markedsdag-ai.muhre93.workers.dev";
@@ -161,7 +161,7 @@ public class MainActivity extends Activity {
         scroll.addView(col);
         setContentView(scroll);
         scroll.requestFocus(); // drejekrans/rotary scroller listen
-        title.setText("Shopping");
+        title.setText("Indkøb");
         subtitle.setText("Henter listen…");
         buyAll.setVisibility(View.GONE);
     }
@@ -329,7 +329,7 @@ public class MainActivity extends Activity {
     private void afterPairing() {
         if (!paired()) {
             title.setText("Ikke forbundet");
-            subtitle.setText("Telefon: Shopping → Indstillinger → Ur → Forbind ur");
+            subtitle.setText("Telefon: Indkøb → Indstillinger → Ur → Forbind ur");
             return;
         }
         if (wantVoice) { wantVoice = false; listen(); }
@@ -374,7 +374,7 @@ public class MainActivity extends Activity {
                 status.setText("");
                 render();
             } else if (code == 503) {
-                title.setText("Shopping");
+                title.setText("Indkøb");
                 subtitle.setText("Tal for at tilføje varer");
                 status.setText("Listen på uret er ikke slået til endnu");
             } else if (code == 403) {

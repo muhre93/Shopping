@@ -1,4 +1,4 @@
-# Design – Shopping
+# Design – Indkøb
 Tema: "Markedsdag" – blanding af Paper/Notebook (indkøbssedlen) og Soft UI (farvekasser pr. varegruppe), legende og glad
 Layout: Bottom Navigation – Liste · rund handlingsknap i midten (mikrofon på listen, kamera i kvitteringer) · Kvitteringer. Indstillinger via tandhjul øverst.
 Farver: baggrund #FFF9EF, kort #FFFFFF, tekst #2E2A3A, accent tomat #FF6B4A, sekundær lilla #7C5CFA, klistermærke sol #FFE14D (tekst #5C4600)

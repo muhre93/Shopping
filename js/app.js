@@ -103,7 +103,7 @@ function render() {
 function renderGate(state) {
   const app = $('#app');
   if (state === 'login') {
-    app.innerHTML = `<div class="login"><p class="hand">Shopping</p><p>Jeres fælles indkøbsliste og kvitteringer.</p>
+    app.innerHTML = `<div class="login"><p class="hand">Indkøb</p><p>Jeres fælles indkøbsliste og kvitteringer.</p>
       <button class="big-btn violet" id="login"><i class="ti ti-brand-google"></i> Log ind med Google</button></div>`;
     $('#login').onclick = async () => { try { const r = await backend.login(); r.state === 'ready' ? boot() : renderGate(r.state); } catch (e) { toast('Login mislykkedes: ' + (e.code || e.message)); } };
   } else if (state === 'nohousehold') {
@@ -886,7 +886,7 @@ function renderSettings() {
     ${NATIVE ? `<div class="card"><h3>Besked i butikken</h3><p class="sub">Notifikation når du er i en butik med varer på listen, også når appen er lukket.</p>
       <div id="nStat" class="sub">Tjekker…</div>
       <button class="big-btn violet small" id="nSetup"><i class="ti ti-bell"></i> Opsætning</button></div>
-    <div class="card"><h3>Ur</h3><p class="sub">Tal til Shopping på dit Galaxy Watch – varerne lander direkte på listen hos jer begge.</p>
+    <div class="card"><h3>Ur</h3><p class="sub">Tal til Indkøb på dit Galaxy Watch – varerne lander direkte på listen hos jer begge.</p>
       ${local ? '<div class="note">Kræver at du er logget ind.</div>' : '<button class="big-btn ghost small" id="wPair"><i class="ti ti-device-watch"></i> Forbind ur</button><button class="big-btn ghost small" id="wNew">Lav ny ur-nøgle</button>'}</div>`
     : `<div class="card"><h3>Android-app</h3><p class="sub">Med Android-appen får du besked, når du er i en butik, og kan tale til listen fra dit ur.</p>
       <a class="big-btn violet small" href="${APK_URL}" target="_blank" rel="noopener"><i class="ti ti-download"></i> Hent Android-appen</a></div>`}
@@ -913,7 +913,7 @@ function renderSettings() {
       ${CONFIG.workerUrl ? `<label class="switch">Brug AI til at forstå tekst og tale<input type="checkbox" id="useAi" ${dev.useAi ? 'checked' : ''}></label><div class="note">Teksten sendes til Googles gratis Gemini-model. Slået fra bruges appens egen danske parser.</div>`
         : '<p class="sub">Appens egen danske parser bruges. AI kan slås til senere med en gratis Gemini-nøgle.</p>'}
     </div>
-    <p style="text-align:center;color:var(--ink-3);font-size:12px">Shopping · version 1.1 · ${local ? 'lokal' : esc(hh.name || 'husstand')}</p>`;
+    <p style="text-align:center;color:var(--ink-3);font-size:12px">Indkøb · version 1.2 · ${local ? 'lokal' : esc(hh.name || 'husstand')}</p>`;
 
   $('#back').onclick = () => go('list');
   $('#logout') && ($('#logout').onclick = () => backend.logout());

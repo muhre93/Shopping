@@ -1,4 +1,4 @@
-# Shopping
+# Indkøb
 
 Husstandens fælles indkøbsliste og kvitteringsarkiv. Android først, helt gratis (Firebase Spark + Cloudflare Workers, intet betalingskort).
 
@@ -33,8 +33,8 @@ Telefonens egne indstillinger (cirkel, ventetid, pauser) ligger i `localStorage`
 
 ## Android-app og ur
 GitHub Actions bygger to APK'er ved hvert push og lægger dem under **Releases → latest**:
-- `Shopping.apk` – telefonen. Native Google-login, talegenkendelse, geofences (op til 90 butikker + en 8 km zone der henter nye butikker), notifikation ved ankomst (efter ventetiden) og "Fik du det hele?" ved afgang.
-- `Shopping-ur.apk` – Wear OS (Galaxy Watch). Tryk, tal, og varerne lander på listen via Cloudflare Workeren (`/watch/add`). Uret får husstand + nøgle fra telefonen via Wear Data Layer (Indstillinger → Ur → Forbind ur).
+- `Indkob.apk` – telefonen. Native Google-login, talegenkendelse, geofences (op til 90 butikker + en 8 km zone der henter nye butikker), notifikation ved ankomst (efter ventetiden) og "Fik du det hele?" ved afgang.
+- `Indkob-ur.apk` – Wear OS (Galaxy Watch). Tryk, tal, og varerne lander på listen via Cloudflare Workeren (`/watch/add`). Uret får husstand + nøgle fra telefonen via Wear Data Layer (Indstillinger → Ur → Forbind ur).
 
 Signering: `native/shopping.jks` (SHA-1 `43:E8:16:80:F2:F5:65:5A:55:8E:06:EA:E7:C2:4F:33:95:F2:9E:3E`, registreret i Firebase).
 Native kode: `native/android` (plugin `ShoppingNative`) og `native/wear`. `scripts/patch-android.mjs` lægger dem ind i det genererede Capacitor-projekt.
@@ -42,4 +42,4 @@ Native kode: `native/android` (plugin `ShoppingNative`) og `native/wear`. `scrip
 ### Installér på uret (sideload)
 1. Ur: Indstillinger → Om uret → Software → tryk 7 gange på *Softwareversion* (udviklerindstillinger).
 2. Ur: Udviklerindstillinger → slå *ADB-fejlfinding* og *Trådløs fejlfinding* til.
-3. Telefon: installér fx *Bugjaeger* eller *Wear Installer 2* fra Play Butik, par med koden fra uret og installér `Shopping-ur.apk`.
+3. Telefon: installér fx *Bugjaeger* eller *Wear Installer 2* fra Play Butik, par med koden fra uret og installér `Indkob-ur.apk`.

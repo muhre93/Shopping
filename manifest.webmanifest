@@ -1,6 +1,6 @@
 {
-  "name": "Shopping – indkøb og kvitteringer",
-  "short_name": "Shopping",
+  "name": "Indkøb – liste og kvitteringer",
+  "short_name": "Indkøb",
   "lang": "da",
   "start_url": "./",
   "scope": "./",

@@ -1,6 +1,6 @@
 {
   "appId": "dk.uhre.shopping",
-  "appName": "Shopping",
+  "appName": "Indkøb",
   "webDir": "www",
   "android": {
     "backgroundColor": "#FFF9EF"
