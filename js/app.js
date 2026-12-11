@@ -571,7 +571,7 @@ function nativeVoiceSetup() {
       return;
     }
     if (d.type === 'end') { voice.session = d.text || voice.session; finishVoice(true, true); return; }
-    if (d.text) { voice.session = d.text; voice.said = true; updateVoice(); armTimer(); }
+    if (d.text) { voice.session = d.text; voice.said = true; updateVoice(); armTimer(); checkDoneWord(); }
   });
 }
 async function startNative() {
@@ -596,7 +596,7 @@ function startRec(SR) {
     }
     voice.session = parts.join(' ');
     voice.said = true;
-    updateVoice(); armTimer();
+    updateVoice(); armTimer(); checkDoneWord();
   };
   rec.onerror = e => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { toast('Giv appen lov til at bruge mikrofonen'); finishVoice(false); }
@@ -615,7 +615,10 @@ function armTimer() {
   clearTimeout(voice.timer);
   voice.timer = setTimeout(() => finishVoice(true), voice.said ? SILENCE_MS : NOTHING_MS);
 }
-const voiceText = () => [voice.committed, voice.session].filter(Boolean).join(', ').trim();
+// Sig "færdig" (eller "slut" / "det var det") for at afslutte – ordet tilføjes ikke som vare
+const DONE_RE = /(^|[\s,.]+)(færdig|slut|det var det)[\s.!]*$/i;
+const voiceText = () => [voice.committed, voice.session].filter(Boolean).join(', ').replace(DONE_RE, '').trim();
+function checkDoneWord() { if (voice && !voice.stopping && DONE_RE.test(voice.session || '')) finishVoice(true); }
 function setVoiceReady() {
   const h = $('#vHead'); if (h) h.innerHTML = '<span class="rec-dot"></span> Lytter…';
   const t = $('#vText'); if (t && !t.classList.contains('has')) t.textContent = 'Sig fx "mælk og rugbrød til Netto"';
@@ -627,7 +630,7 @@ function showVoice(waiting) {
   v.className = 'voice';
   v.innerHTML = `<div class="voice-head"><span id="vHead">${waiting ? '<span class="rec-dot wait"></span> Gør klar…' : '<span class="rec-dot"></span> Lytter…'}</span> <button id="vCancel">Annullér</button></div>
     <div class="voice-text" id="vText">${waiting ? 'Vent på bippet…' : 'Sig fx "mælk og rugbrød til Netto"'}</div>
-    <div class="voice-tip">Tryk på ✓ når du er færdig, eller hold en lille pause.</div>`;
+    <div class="voice-tip">Sig "færdig" eller tryk på ✓, når du er klar.</div>`;
   document.body.appendChild(v);
   $('#vCancel').onclick = () => finishVoice(false);
 }

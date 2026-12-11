@@ -60,6 +60,10 @@ public class MainActivity extends Activity {
     // Diktat i flere bidder: uret åbner mikrofonen igen efter hver sætning, indtil du er stille
     private final ArrayList<String> spoken = new ArrayList<>();
     private boolean dictating;
+    private int emptyRounds;
+    // "færdig" (eller "slut" / "det var det") afslutter; ordet tilføjes ikke som vare
+    private static final java.util.regex.Pattern DONE = java.util.regex.Pattern.compile(
+        "(^|[\\s,.]+)(færdig|faerdig|slut|det var det)[\\s.!]*$", java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
 
     @Override
     protected void onCreate(Bundle b) {
@@ -431,6 +435,7 @@ public class MainActivity extends Activity {
         if (dictating && !spoken.isEmpty()) { finishDictation(); return; } // tryk igen = færdig
         spoken.clear();
         dictating = true;
+        emptyRounds = 0;
         listenOnce();
     }
 
@@ -438,7 +443,7 @@ public class MainActivity extends Activity {
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "da-DK");
-        i.putExtra(RecognizerIntent.EXTRA_PROMPT, spoken.isEmpty() ? "Hvad mangler I?" : "Mere? (vær stille for at slutte)");
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, spoken.isEmpty() ? "Hvad mangler I? Sig \"færdig\" til sidst" : "Mere? Sig \"færdig\" for at slutte");
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500);
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000);
         try { startActivityForResult(i, REQ_SPEECH); }
@@ -455,8 +460,11 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (res != RESULT_OK || data == null) {
-            // Ingen tale / annulleret: send det, der er sagt indtil nu
-            if (dictating) finishDictation();
+            // Ingen tale: lyt videre (højst 4 tomme runder i træk), indtil man siger "færdig"
+            if (dictating) {
+                if (++emptyRounds >= 4) finishDictation();
+                else { status.setText(spoken.isEmpty() ? "Lytter… sig \"færdig\" når du er klar" : "„" + String.join(", ", spoken) + "“\nSig mere – eller \"færdig\""); ui.postDelayed(this::listenOnce, 250); }
+            }
             return;
         }
         String text = null;
@@ -467,10 +475,21 @@ public class MainActivity extends Activity {
             Bundle b = RemoteInput.getResultsFromIntent(data);
             if (b != null && b.getCharSequence("text") != null) text = b.getCharSequence("text").toString();
         }
-        if (text == null || text.trim().isEmpty()) { if (dictating) finishDictation(); return; }
-        if (req == REQ_REMOTE) { dictating = false; send(text.trim()); return; } // tastatur/diktat: send med det samme
+        if (text == null || text.trim().isEmpty()) {
+            if (dictating) { if (++emptyRounds >= 4) finishDictation(); else ui.postDelayed(this::listenOnce, 250); }
+            return;
+        }
+        if (req == REQ_REMOTE) { dictating = false; send(DONE.matcher(text.trim()).replaceAll("").trim()); return; } // tastatur: send med det samme
+        emptyRounds = 0;
+        java.util.regex.Matcher m = DONE.matcher(text.trim());
+        if (m.find()) {
+            String rest = text.trim().substring(0, m.start()).trim();
+            if (!rest.isEmpty()) spoken.add(rest);
+            finishDictation();
+            return;
+        }
         spoken.add(text.trim());
-        status.setText("„" + String.join(", ", spoken) + "“\nSig mere – eller vær stille");
+        status.setText("„" + String.join(", ", spoken) + "“\nSig mere – eller \"færdig\"");
         // Åbn mikrofonen igen, så man kan sige flere ting
         ui.postDelayed(this::listenOnce, 250);
     }
