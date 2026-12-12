@@ -52,7 +52,12 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout list;
-    private TextView title, subtitle, status, buyAll, autoBtn;
+    private TextView title, subtitle, status, buyAll, autoBtn, mic;
+    // Lytning inde i appen (uden Androids tale-vindue der lukker og åbner)
+    private Voice voice;
+    private boolean inAppListening;
+    private long lastHeard;
+    static final int REQ_MIC = 12;
     private ScrollView scroll;
     private JSONArray items = new JSONArray(), stores = new JSONArray();
     private String store;
@@ -138,7 +143,7 @@ public class MainActivity extends Activity {
         bl.topMargin = dp(10);
         col.addView(buyAll, bl);
 
-        TextView mic = text(26, Color.WHITE, false);
+        mic = text(26, Color.WHITE, false);
         mic.setText("🎤");
         mic.setBackgroundResource(R.drawable.pill_violet);
         mic.setContentDescription("Indtal varer");
@@ -432,11 +437,92 @@ public class MainActivity extends Activity {
     private void listen() {
         if (busy) return;
         if (!paired()) { loadPairing(); return; }
+        if (inAppListening) { stopInApp(); return; } // tryk igen = færdig
+        if (Voice.available(this)) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO }, REQ_MIC);
+                return;
+            }
+            startInApp();
+            return;
+        }
         if (dictating && !spoken.isEmpty()) { finishDictation(); return; } // tryk igen = færdig
         spoken.clear();
         dictating = true;
         emptyRounds = 0;
         listenOnce();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(req, perms, res);
+        if (req == REQ_MIC) {
+            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) startInApp();
+            else { spoken.clear(); dictating = true; emptyRounds = 0; listenOnce(); } // reserve: Androids tale-vindue
+        }
+    }
+
+    private void startInApp() {
+        if (voice == null) voice = new Voice(this, (type, text) -> ui.post(() -> onVoice(type, text)));
+        inAppListening = true;
+        lastHeard = System.currentTimeMillis();
+        mic.setText("✓");
+        mic.setBackgroundResource(R.drawable.pill_coral);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); // skærmen må ikke slukke midt i
+        status.setText("Gør klar…");
+        buzz(15);
+        voice.start();
+        ui.postDelayed(watchdog, 5000);
+    }
+
+    // Stopper af sig selv, hvis der ikke er sagt noget i 40 sekunder
+    private final Runnable watchdog = new Runnable() {
+        @Override public void run() {
+            if (!inAppListening) return;
+            if (System.currentTimeMillis() - lastHeard > 40000) stopInApp();
+            else ui.postDelayed(this, 5000);
+        }
+    };
+
+    private void onVoice(String type, String text) {
+        if (!inAppListening) return;
+        switch (type) {
+            case "ready":
+                status.setText(text.isEmpty() ? "Lytter… sig \"færdig\" til sidst" : "„" + text + "“");
+                break;
+            case "partial":
+                lastHeard = System.currentTimeMillis();
+                status.setText("„" + text + "“");
+                if (DONE.matcher(text.trim()).find()) stopInApp();
+                break;
+            case "end":
+                inAppListening = false;
+                resetMic();
+                String all = DONE.matcher(text.trim()).replaceAll("").trim();
+                if (all.isEmpty()) status.setText(""); else send(all);
+                break;
+            case "error":
+                if ("perm".equals(text)) { inAppListening = false; resetMic(); status.setText("Giv uret lov til mikrofonen"); }
+                else if ("network".equals(text)) status.setText("Talegenkendelsen mangler net…");
+                break;
+        }
+    }
+
+    private void stopInApp() {
+        if (voice != null) voice.stop(); // sender "end" med al teksten
+        else { inAppListening = false; resetMic(); }
+    }
+
+    private void resetMic() {
+        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        mic.setText("🎤");
+        mic.setBackgroundResource(R.drawable.pill_violet);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (inAppListening) stopInApp();
     }
 
     private void listenOnce() {
