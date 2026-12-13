@@ -849,7 +849,7 @@ async function receiptDetail(id) {
 }
 
 // ---------- Indstillinger ----------
-const fmtSec = s => (s < 60 ? `${s} sek` : `${Math.floor(s / 60)}${s % 60 ? `:${String(s % 60).padStart(2, '0')}` : ''} min`);
+const fmtSec = s => (s === 0 ? 'Med det samme' : s < 60 ? `${s} sek` : `${Math.floor(s / 60)}${s % 60 ? `:${String(s % 60).padStart(2, '0')}` : ''} min`);
 let orderStore = 'netto';
 function saveSettings(patch) {
   const cur = { ...S.settings, ...patch, id: 'main' };
@@ -879,8 +879,8 @@ function renderSettings() {
       <label style="font-weight:800;font-size:14px;margin-top:8px;display:block">Cirkel rundt om butikken</label>
       <div class="range-row"><input type="range" id="radius" min="25" max="250" step="25" value="${dev.radius}"><output id="radiusOut">${dev.radius} m</output></div>
       <label style="font-weight:800;font-size:14px;margin-top:8px;display:block">Ventetid før notifikation</label>
-      <div class="range-row"><input type="range" id="dwell" min="30" max="300" step="15" value="${dev.dwell}"><output id="dwellOut">${fmtSec(dev.dwell)}</output></div>
-      <div class="note">Ventetiden bruges af Android-appen: beskeden kommer først, når du har været i butikken så længe – så du ikke får besked, når du holder for rødt foran Netto.</div>
+      <div class="range-row"><input type="range" id="dwell" min="0" max="300" step="15" value="${dev.dwell}"><output id="dwellOut">${fmtSec(dev.dwell)}</output></div>
+      <div class="note">Under 45 sek.: beskeden kommer, når du går ind i butikken. Længere: først når du har været der så længe – så du ikke får besked, når du holder for rødt foran Netto. Android kan lægge op til et par minutter oveni for at spare strøm.</div>
       ${snoozed.length ? `<p class="sub" style="margin-top:12px">På pause i dag:</p>${snoozed.map(([k]) => `<div class="list-row"><span class="grow">${esc(storeName(k))}</span><button class="icon-btn" data-unsnooze="${k}" aria-label="Fjern pause"><i class="ti ti-x"></i></button></div>`).join('')}` : ''}
       <button class="big-btn ghost small" id="testGeo"><i class="ti ti-map-pin"></i> Find butik nu</button>
       <div id="geoOut" class="sub"></div>
@@ -888,7 +888,8 @@ function renderSettings() {
 
     ${NATIVE ? `<div class="card"><h3>Besked i butikken</h3><p class="sub">Notifikation når du er i en butik med varer på listen, også når appen er lukket.</p>
       <div id="nStat" class="sub">Tjekker…</div>
-      <button class="big-btn violet small" id="nSetup"><i class="ti ti-bell"></i> Opsætning</button></div>
+      <button class="big-btn violet small" id="nSetup"><i class="ti ti-bell"></i> Opsætning</button>
+      <button class="big-btn ghost small" id="nTest"><i class="ti ti-bell-ringing"></i> Send test-notifikation</button></div>
     <div class="card"><h3>Ur</h3><p class="sub">Tal til Indkøb på dit Galaxy Watch – varerne lander direkte på listen hos jer begge.</p>
       ${local ? '<div class="note">Kræver at du er logget ind.</div>' : '<button class="big-btn ghost small" id="wPair"><i class="ti ti-device-watch"></i> Forbind ur</button><button class="big-btn ghost small" id="wNew">Lav ny ur-nøgle</button>'}</div>`
     : `<div class="card"><h3>Android-app</h3><p class="sub">Med Android-appen får du besked, når du er i en butik, og kan tale til listen fra dit ur.</p>
@@ -940,6 +941,10 @@ function renderSettings() {
         : '<b style="color:var(--danger)">Ikke slået helt til endnu</b>';
     });
     $('#nSetup').onclick = nativeSetupSheet;
+    $('#nTest').onclick = async () => {
+      try { const r = await SN.testNotification(); toast(`Test sendt (${storeName(r.store)}) – se telefon og ur`); }
+      catch { toast('Kunne ikke sende test – er notifikationer slået til?'); }
+    };
     $('#wPair') && ($('#wPair').onclick = () => pairWatch(true));
     $('#wNew') && ($('#wNew').onclick = async () => { await backend.updateHousehold({ watchToken: null }); await ensureWatchToken(); await pairWatch(true); });
   }

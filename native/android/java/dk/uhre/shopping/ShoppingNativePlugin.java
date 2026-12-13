@@ -222,8 +222,31 @@ public class ShoppingNativePlugin extends Plugin {
     }
 
     /** Sender husstand + nøgle til uret via Wear Data Layer (kræver samme app-signatur). */
+    /** Viser en rigtig butiksbesked på telefon og ur – med jeres egen liste, eller en eksempel-liste. */
+    @PluginMethod
+    public void testNotification(PluginCall call) {
+        Context c = getContext();
+        new Thread(() -> {
+            Fresh.fetch(c);
+            JSONObject counts = Prefs.counts(c);
+            String chain = null; int best = 0;
+            java.util.Iterator<String> it = counts.keys();
+            while (it.hasNext()) { String k = it.next(); if (!"any".equals(k) && counts.optInt(k) > best) { best = counts.optInt(k); chain = k; } }
+            if (chain == null) {
+                chain = "netto";
+                try { JSONObject l = Prefs.lists(c); l.put("netto", new JSONArray().put("Mælk").put("Rugbrød").put("Æg (eksempel)")); Prefs.p(c).edit().putString("lists", l.toString()).apply(); } catch (Exception ignored) {}
+                best = 3;
+            }
+            Notifier.arrive(c, chain, "", best, counts.optInt("any", 0));
+            JSObject r = new JSObject(); r.put("store", chain); call.resolve(r);
+        }).start();
+    }
+
     @PluginMethod
     public void pairWatch(PluginCall call) {
+        // Gem husstand + nøgle på telefonen, så butiksbeskeden kan hente den friske liste
+        Prefs.p(getContext()).edit().putString("hid", call.getString("hid", "")).putString("token", call.getString("token", ""))
+            .putString("worker", call.getString("worker", "")).apply();
         PutDataMapRequest req = PutDataMapRequest.create("/shopping/pair");
         req.getDataMap().putString("hid", call.getString("hid", ""));
         req.getDataMap().putString("token", call.getString("token", ""));

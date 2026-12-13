@@ -29,7 +29,9 @@ public class GeofenceReceiver extends BroadcastReceiver {
             JSONObject s = Prefs.store(c, id);
             if (s == null) continue;
             String chain = s.optString("chain");
-            if (tr == Geofence.GEOFENCE_TRANSITION_DWELL) onDwell(c, s, chain, loc);
+            // Kort ventetid (under 45 sek.): besked allerede når man går ind. Ellers når man har været der så længe.
+            boolean quick = Prefs.dwellMs(c) < 45000;
+            if ((quick && tr == Geofence.GEOFENCE_TRANSITION_ENTER) || (!quick && tr == Geofence.GEOFENCE_TRANSITION_DWELL)) onDwell(c, s, chain, loc);
             else if (tr == Geofence.GEOFENCE_TRANSITION_EXIT) onExit(c, s, chain);
         }
     }
@@ -38,10 +40,14 @@ public class GeofenceReceiver extends BroadcastReceiver {
         if (loc != null) {
             float[] d = new float[1];
             Location.distanceBetween(loc.getLatitude(), loc.getLongitude(), s.optDouble("lat"), s.optDouble("lon"), d);
-            float slack = Math.min(loc.getAccuracy(), 60f);
+            // GPS inde i en butik er ofte 30-80 m ved siden af – giv lidt luft efter hvor præcis placeringen er
+            float slack = Math.min(loc.getAccuracy(), 100f);
             if (d[0] > Prefs.radius(c) + slack) return; // ikke inden for den valgte cirkel
         }
         if (Prefs.snoozed(c, chain)) return;
+        long now0 = System.currentTimeMillis();
+        if (chain.equals(Prefs.p(c).getString("lastChain", "")) && now0 - Prefs.p(c).getLong("lastAt", 0) < 45 * 60 * 1000L) return;
+        Fresh.fetch(c); // frisk liste (falder tilbage til den gemte, hvis der ikke er net)
         JSONObject counts = Prefs.counts(c);
         int n = counts.optInt(chain, 0), any = counts.optInt("any", 0);
         if (n + any == 0) return;

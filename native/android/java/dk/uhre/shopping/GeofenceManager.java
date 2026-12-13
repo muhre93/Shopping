@@ -42,9 +42,9 @@ final class GeofenceManager {
                 .setRequestId(s.optString("id"))
                 .setCircularRegion(s.optDouble("lat"), s.optDouble("lon"), radius)
                 .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                .setLoiteringDelay(dwell)
-                .setNotificationResponsiveness(30000)
-                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_DWELL | Geofence.GEOFENCE_TRANSITION_EXIT)
+                .setLoiteringDelay(Math.max(dwell, 1000))
+                .setNotificationResponsiveness(0) // så hurtigt som muligt
+                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER | Geofence.GEOFENCE_TRANSITION_DWELL | Geofence.GEOFENCE_TRANSITION_EXIT)
                 .build());
         }
         double clat = Prefs.p(c).getFloat("centerLat", 0f), clon = Prefs.p(c).getFloat("centerLon", 0f);
@@ -62,7 +62,7 @@ final class GeofenceManager {
             if (n == 0) return;
             try {
                 GeofencingRequest req = new GeofencingRequest.Builder()
-                    .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_DWELL)
+                    .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER | GeofencingRequest.INITIAL_TRIGGER_DWELL)
                     .addGeofences(list).build();
                 client.addGeofences(req, pi)
                     .addOnSuccessListener(v -> Prefs.p(c).edit().putInt("registered", n).apply())
