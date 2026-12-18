@@ -63,6 +63,7 @@ public class ShoppingNativePlugin extends Plugin {
 
     @Override
     public void load() {
+        RefreshWorker.schedulePeriodic(getContext());
         Intent i = getActivity().getIntent();
         if (i != null && i.hasExtra("store")) pendingLaunch = launchData(i);
         getActivity().runOnUiThread(() -> {
@@ -193,7 +194,16 @@ public class ShoppingNativePlugin extends Plugin {
                 o.put("lat", s.getDouble("lat")); o.put("lon", s.getDouble("lon"));
                 clean.put(o);
             }
+            float radius = call.getFloat("radius", 25f);
+            int dwellMs = call.getInt("dwellMs", 120000);
+            String sig = clean.toString() + "|" + radius + "|" + dwellMs;
+            if (sig.equals(Prefs.p(getContext()).getString("setupSig", "")) && Prefs.p(getContext()).getInt("registered", 0) > 0) {
+                // Intet ændret: rør ikke zonerne (en ny opsætning nulstiller Androids "står i butikken"-ur)
+                JSObject r = new JSObject(); r.put("count", Prefs.p(getContext()).getInt("registered", 0)); r.put("unchanged", true); call.resolve(r); return;
+            }
             Prefs.p(getContext()).edit()
+                .putString("setupSig", sig)
+                .putLong("storesAt", System.currentTimeMillis())
                 .putString("stores", clean.toString())
                 .putFloat("radius", call.getFloat("radius", 25f))
                 .putInt("dwellMs", call.getInt("dwellMs", 120000))

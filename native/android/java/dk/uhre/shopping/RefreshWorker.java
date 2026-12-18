@@ -8,6 +8,9 @@ import androidx.work.Constraints;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.NetworkType;
 import androidx.work.OneTimeWorkRequest;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.Data;
 import androidx.work.WorkManager;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
@@ -37,14 +40,34 @@ public class RefreshWorker extends Worker {
         WorkManager.getInstance(c).enqueueUniqueWork("shopping-refresh", ExistingWorkPolicy.REPLACE, r);
     }
 
+    /** Tjekker hver 6. time om man er flyttet væk fra de kendte butikker (fx hjem fra en rejse). */
+    static void schedulePeriodic(Context c) {
+        PeriodicWorkRequest r = new PeriodicWorkRequest.Builder(RefreshWorker.class, 6, TimeUnit.HOURS)
+            .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(new Data.Builder().putBoolean("periodic", true).build())
+            .build();
+        WorkManager.getInstance(c).enqueueUniquePeriodicWork("shopping-periodic", ExistingPeriodicWorkPolicy.KEEP, r);
+    }
+
     @SuppressLint("MissingPermission")
     @NonNull @Override
     public Result doWork() {
         Context c = getApplicationContext();
+        boolean periodic = getInputData().getBoolean("periodic", false);
         try {
             Location loc = Tasks.await(LocationServices.getFusedLocationProviderClient(c)
                 .getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null), 40, TimeUnit.SECONDS);
-            if (loc == null) { Prefs.log(c, "Butikshentning: ingen placering – prøver igen"); return Result.retry(); }
+            if (loc == null) { Prefs.log(c, "Butikshentning: ingen placering – prøver igen"); return periodic ? Result.success() : Result.retry(); }
+            if (periodic) {
+                float[] dd = new float[1];
+                Location.distanceBetween(loc.getLatitude(), loc.getLongitude(), Prefs.p(c).getFloat("centerLat", 0f), Prefs.p(c).getFloat("centerLon", 0f), dd);
+                boolean fresh = System.currentTimeMillis() - Prefs.p(c).getLong("storesAt", 0) < 7 * 86400000L;
+                if (dd[0] < 6000 && fresh && Prefs.stores(c).length() > 0) {
+                    if (Prefs.p(c).getInt("registered", 0) == 0) GeofenceManager.register(c); // fx efter genstart
+                    return Result.success();
+                }
+                Prefs.log(c, String.format(java.util.Locale.ROOT, "Tjek: %.0f km fra de kendte butikker – henter nye", dd[0] / 1000));
+            }
             String q = "[out:json][timeout:25];(nwr[\"shop\"~\"^(supermarket|convenience|discount|grocery|general)$\"](around:15000,"
                 + loc.getLatitude() + "," + loc.getLongitude() + "););out center tags;";
             HttpURLConnection con = (HttpURLConnection) new URL("https://overpass-api.de/api/interpreter").openConnection();
@@ -75,7 +98,7 @@ public class RefreshWorker extends Worker {
             out.sort((a, b) -> Double.compare(a.optDouble("d"), b.optDouble("d")));
             JSONArray keep = new JSONArray();
             for (int i = 0; i < out.size() && i < 90; i++) keep.put(out.get(i));
-            Prefs.p(c).edit().putString("stores", keep.toString())
+            Prefs.p(c).edit().putString("stores", keep.toString()).putString("setupSig", "")
                 .putFloat("centerLat", (float) loc.getLatitude()).putFloat("centerLon", (float) loc.getLongitude())
                 .putLong("storesAt", System.currentTimeMillis()).apply();
             Prefs.log(c, "Hentede " + keep.length() + " butikker omkring ny placering");
