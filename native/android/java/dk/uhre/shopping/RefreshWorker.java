@@ -44,7 +44,7 @@ public class RefreshWorker extends Worker {
         try {
             Location loc = Tasks.await(LocationServices.getFusedLocationProviderClient(c)
                 .getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null), 40, TimeUnit.SECONDS);
-            if (loc == null) return Result.retry();
+            if (loc == null) { Prefs.log(c, "Butikshentning: ingen placering – prøver igen"); return Result.retry(); }
             String q = "[out:json][timeout:25];(nwr[\"shop\"~\"^(supermarket|convenience|discount|grocery|general)$\"](around:15000,"
                 + loc.getLatitude() + "," + loc.getLongitude() + "););out center tags;";
             HttpURLConnection con = (HttpURLConnection) new URL("https://overpass-api.de/api/interpreter").openConnection();
@@ -78,9 +78,11 @@ public class RefreshWorker extends Worker {
             Prefs.p(c).edit().putString("stores", keep.toString())
                 .putFloat("centerLat", (float) loc.getLatitude()).putFloat("centerLon", (float) loc.getLongitude())
                 .putLong("storesAt", System.currentTimeMillis()).apply();
+            Prefs.log(c, "Hentede " + keep.length() + " butikker omkring ny placering");
             GeofenceManager.register(c);
             return Result.success();
         } catch (Exception e) {
+            Prefs.log(c, "Butikshentning fejlede: " + e.getClass().getSimpleName());
             return getRunAttemptCount() < 3 ? Result.retry() : Result.failure();
         }
     }

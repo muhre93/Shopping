@@ -224,6 +224,39 @@ async function nativeSetupSheet() {
   return close;
 }
 
+// Fejlfinding: hvad telefonen har gjort i baggrunden, og hvilke butikker den kender
+async function diagnosticsSheet() {
+  let d;
+  try { d = await SN.diagnostics(); } catch { return toast('Kunne ikke hente fejlfinding'); }
+  const st = await nativeStatus() || {};
+  const R = 6371000, rad = x => x * Math.PI / 180;
+  const dist = (a, b) => 2 * R * Math.asin(Math.sqrt(Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lon - a.lon) / 2) ** 2));
+  const center = { lat: d.centerLat, lon: d.centerLon };
+  const stores = (d.stores || []).map(x => ({ ...x, d: dist(center, x) })).sort((a, b) => a.d - b.d);
+  const chains = {};
+  stores.forEach(x => { chains[x.chain] = (chains[x.chain] || 0) + 1; });
+  let counts = {}; try { counts = JSON.parse(d.counts || '{}'); } catch {}
+  const t = ms => new Date(ms).toLocaleString('da-DK', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const lines = [
+    `Placering: ${st.location ? 'ja' : 'NEJ'} · Altid: ${st.background ? 'ja' : 'NEJ'} · Notifikationer: ${st.notifications ? 'ja' : 'NEJ'} · Batteri fri: ${st.battery ? 'ja' : 'NEJ'}`,
+    `Butiks-zoner: ${Math.max(0, (d.registered || 0) - 1)}${d.geoError ? ' · FEJL: ' + d.geoError : ''}`,
+    `Cirkel ${Math.round(d.radius)} m · ventetid ${Math.round(d.dwellMs / 1000)} sek · konto: ${d.hasAccount ? 'ja' : 'nej'}`,
+    `Varer pr. butik: ${Object.entries(counts).map(([k, n]) => storeName(k) + ' ' + n).join(', ') || 'ingen'}`,
+    `Kæder i området: ${Object.entries(chains).map(([k, n]) => storeName(k) + ' ' + n).join(', ') || 'ingen'}`,
+  ];
+  const log = (d.log || []).map(e => `${t(e.t)}  ${e.m}`);
+  const text = [...lines, '', 'Nærmeste butikker:', ...stores.slice(0, 8).map(x => `${storeName(x.chain)} – ${x.name || '?'} (${(x.d / 1000).toFixed(1)} km)`), '', 'Log:', ...log].join('\n');
+  sheet(`<h2>Fejlfinding</h2>
+    <div class="card" style="font-size:13px;line-height:1.5">${lines.map(esc).join('<br>')}</div>
+    <div class="card" style="font-size:13px"><h3>Nærmeste butikker</h3>${stores.slice(0, 8).map(x => `<div class="list-row" style="font-size:13px"><span class="grow">${esc(storeName(x.chain))} – ${esc(x.name || '?')}</span><span style="color:var(--ink-3)">${(x.d / 1000).toFixed(1)} km</span></div>`).join('') || '<p class="sub">Ingen – tryk "Find butik nu".</p>'}</div>
+    <div class="card" style="font-size:12px;line-height:1.45;max-height:40dvh;overflow:auto"><h3>Hvad telefonen har gjort</h3>${log.length ? log.map(l => `<div style="padding:3px 0;border-bottom:1px solid var(--line)">${esc(l)}</div>`).join('') : '<p class="sub">Intet endnu.</p>'}</div>
+    <div class="actions"><button class="big-btn ghost small" id="dClose">Luk</button><button class="big-btn violet small" id="dCopy"><i class="ti ti-copy"></i> Kopiér</button></div>`,
+  (el, close) => {
+    $('#dClose', el).onclick = close;
+    $('#dCopy', el).onclick = async () => { try { await navigator.clipboard.writeText(text); toast('Kopieret – send det til Claude'); } catch { toast('Kunne ikke kopiere'); } };
+  });
+}
+
 // ---------- Indkøbsliste ----------
 function openItems() { return S.items.filter(i => !i.bought); }
 function countFor(store) { return openItems().filter(i => i.store === store && !i.checked).length; }
@@ -889,7 +922,8 @@ function renderSettings() {
     ${NATIVE ? `<div class="card"><h3>Besked i butikken</h3><p class="sub">Notifikation når du er i en butik med varer på listen, også når appen er lukket.</p>
       <div id="nStat" class="sub">Tjekker…</div>
       <button class="big-btn violet small" id="nSetup"><i class="ti ti-bell"></i> Opsætning</button>
-      <button class="big-btn ghost small" id="nTest"><i class="ti ti-bell-ringing"></i> Send test-notifikation</button></div>
+      <button class="big-btn ghost small" id="nTest"><i class="ti ti-bell-ringing"></i> Send test-notifikation</button>
+      <button class="big-btn ghost small" id="nDiag"><i class="ti ti-stethoscope"></i> Fejlfinding</button></div>
     <div class="card"><h3>Ur</h3><p class="sub">Tal til Indkøb på dit Galaxy Watch – varerne lander direkte på listen hos jer begge.</p>
       ${local ? '<div class="note">Kræver at du er logget ind.</div>' : '<button class="big-btn ghost small" id="wPair"><i class="ti ti-device-watch"></i> Forbind ur</button><button class="big-btn ghost small" id="wNew">Lav ny ur-nøgle</button>'}</div>`
     : `<div class="card"><h3>Android-app</h3><p class="sub">Med Android-appen får du besked, når du er i en butik, og kan tale til listen fra dit ur.</p>
@@ -941,6 +975,7 @@ function renderSettings() {
         : '<b style="color:var(--danger)">Ikke slået helt til endnu</b>';
     });
     $('#nSetup').onclick = nativeSetupSheet;
+    $('#nDiag').onclick = diagnosticsSheet;
     $('#nTest').onclick = async () => {
       try { const r = await SN.testNotification(); toast(`Test sendt (${storeName(r.store)}) – se telefon og ur`); }
       catch { toast('Kunne ikke sende test – er notifikationer slået til?'); }

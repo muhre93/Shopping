@@ -222,6 +222,26 @@ public class ShoppingNativePlugin extends Plugin {
     }
 
     /** Sender husstand + nøgle til uret via Wear Data Layer (kræver samme app-signatur). */
+    /** Fejlfinding: log + de nærmeste butikker telefonen kender. */
+    @PluginMethod
+    public void diagnostics(PluginCall call) {
+        Context c = getContext();
+        JSObject r = new JSObject();
+        try {
+            r.put("log", new JSArray(Prefs.p(c).getString("log", "[]")));
+            r.put("stores", new JSArray(Prefs.stores(c).toString()));
+        } catch (Exception e) { r.put("log", new JSArray()); r.put("stores", new JSArray()); }
+        r.put("centerLat", Prefs.p(c).getFloat("centerLat", 0f));
+        r.put("centerLon", Prefs.p(c).getFloat("centerLon", 0f));
+        r.put("registered", Prefs.p(c).getInt("registered", 0));
+        r.put("geoError", Prefs.p(c).getString("geoError", ""));
+        r.put("counts", Prefs.counts(c).toString());
+        r.put("radius", Prefs.radius(c));
+        r.put("dwellMs", Prefs.dwellMs(c));
+        r.put("hasAccount", !Prefs.p(c).getString("token", "").isEmpty());
+        call.resolve(r);
+    }
+
     /** Viser en rigtig butiksbesked på telefon og ur – med jeres egen liste, eller en eksempel-liste. */
     @PluginMethod
     public void testNotification(PluginCall call) {

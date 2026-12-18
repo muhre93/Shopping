@@ -65,10 +65,17 @@ final class GeofenceManager {
                     .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER | GeofencingRequest.INITIAL_TRIGGER_DWELL)
                     .addGeofences(list).build();
                 client.addGeofences(req, pi)
-                    .addOnSuccessListener(v -> Prefs.p(c).edit().putInt("registered", n).apply())
-                    .addOnFailureListener(e -> { Log.w("Shopping", "geofence", e); Prefs.p(c).edit().putInt("registered", 0).putString("geoError", String.valueOf(e.getMessage())).apply(); });
+                    .addOnSuccessListener(v -> { Prefs.p(c).edit().putInt("registered", n).putString("geoError", "").apply(); Prefs.log(c, "Holder øje med " + Math.max(0, n - 1) + " butikker"); })
+                    .addOnFailureListener(e -> {
+                        Log.w("Shopping", "geofence", e);
+                        String m = String.valueOf(e.getMessage());
+                        if (m.contains("1000")) m = "Google-placeringsnøjagtighed er slået fra";
+                        Prefs.p(c).edit().putInt("registered", 0).putString("geoError", m).apply();
+                        Prefs.log(c, "Kunne ikke sætte butiks-zoner op: " + m);
+                    });
             } catch (SecurityException e) {
                 Prefs.p(c).edit().putInt("registered", 0).putString("geoError", "Mangler tilladelse").apply();
+                Prefs.log(c, "Kunne ikke sætte butiks-zoner op: mangler tilladelse til placering (Tillad altid)");
             }
         });
         return n;

@@ -29,6 +29,18 @@ final class Prefs {
     static float radius(Context c) { return p(c).getFloat("radius", 25f); }
     static int dwellMs(Context c) { return p(c).getInt("dwellMs", 120000); }
     static String today() { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()); }
+    /** Fejlfindings-log: de sidste 40 hændelser (tid + tekst). */
+    static synchronized void log(Context c, String msg) {
+        try {
+            JSONArray a = new JSONArray(p(c).getString("log", "[]"));
+            JSONArray out = new JSONArray();
+            JSONObject e = new JSONObject();
+            e.put("t", System.currentTimeMillis()); e.put("m", msg);
+            out.put(e);
+            for (int i = 0; i < a.length() && out.length() < 40; i++) out.put(a.get(i));
+            p(c).edit().putString("log", out.toString()).apply();
+        } catch (Exception ignored) {}
+    }
     static boolean snoozed(Context c, String chain) { return today().equals(p(c).getString("snooze_" + chain, "")); }
     static void snooze(Context c, String chain) { p(c).edit().putString("snooze_" + chain, today()).apply(); }
 
