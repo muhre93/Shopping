@@ -913,7 +913,7 @@ function renderSettings() {
       <div class="range-row"><input type="range" id="radius" min="25" max="250" step="25" value="${dev.radius}"><output id="radiusOut">${dev.radius} m</output></div>
       <label style="font-weight:800;font-size:14px;margin-top:8px;display:block">Ventetid før notifikation</label>
       <div class="range-row"><input type="range" id="dwell" min="0" max="300" step="15" value="${dev.dwell}"><output id="dwellOut">${fmtSec(dev.dwell)}</output></div>
-      <div class="note">Under 45 sek.: beskeden kommer, når du går ind i butikken. Længere: først når du har været der så længe – så du ikke får besked, når du holder for rødt foran Netto. Android kan lægge op til et par minutter oveni for at spare strøm.</div>
+      <div class="note">Beskeden kommer, når du har været i butikken så længe – så du ikke får besked, når du kører forbi eller holder for rødt. Kører telefonen (over ca. 9 km/t), kommer der ingen besked. Anbefalet: cirkel 50–75 m og 1 min. Android kan lægge lidt tid oveni for at spare strøm.</div>
       ${snoozed.length ? `<p class="sub" style="margin-top:12px">På pause i dag:</p>${snoozed.map(([k]) => `<div class="list-row"><span class="grow">${esc(storeName(k))}</span><button class="icon-btn" data-unsnooze="${k}" aria-label="Fjern pause"><i class="ti ti-x"></i></button></div>`).join('')}` : ''}
       <button class="big-btn ghost small" id="testGeo"><i class="ti ti-map-pin"></i> Find butik nu</button>
       <div id="geoOut" class="sub"></div>

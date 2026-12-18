@@ -39,14 +39,19 @@ public class GeofenceReceiver extends BroadcastReceiver {
             String what = tr == Geofence.GEOFENCE_TRANSITION_ENTER ? "Ind i" : tr == Geofence.GEOFENCE_TRANSITION_DWELL ? "Opholder sig i" : "Ud af";
             Prefs.log(c, what + " " + Prefs.chainName(chain) + " (" + s.optString("name") + ")"
                 + (loc != null ? String.format(java.util.Locale.ROOT, " · GPS ±%.0f m", loc.getAccuracy()) : ""));
-            // Kort ventetid (under 45 sek.): besked allerede når man går ind. Ellers når man har været der så længe.
-            boolean quick = Prefs.dwellMs(c) < 45000;
-            if ((quick && tr == Geofence.GEOFENCE_TRANSITION_ENTER) || (!quick && tr == Geofence.GEOFENCE_TRANSITION_DWELL)) onDwell(c, s, chain, loc);
+            // "Med det samme": besked ved indgang. Ellers først når man har været der i ventetiden (DWELL).
+            boolean instant = Prefs.dwellMs(c) <= 1000;
+            if ((instant && tr == Geofence.GEOFENCE_TRANSITION_ENTER) || (!instant && tr == Geofence.GEOFENCE_TRANSITION_DWELL)) onDwell(c, s, chain, loc);
             else if (tr == Geofence.GEOFENCE_TRANSITION_EXIT) onExit(c, s, chain);
         }
     }
 
     private void onDwell(Context c, JSONObject s, String chain, Location loc) {
+        // Kører man (over ca. 9 km/t), er man ikke i butikken – bare forbi
+        if (loc != null && loc.hasSpeed() && loc.getSpeed() > 2.5f) {
+            Prefs.log(c, String.format(java.util.Locale.ROOT, "  ↳ ingen besked: kører forbi (%.0f km/t)", loc.getSpeed() * 3.6f));
+            return;
+        }
         if (loc != null) {
             float[] d = new float[1];
             Location.distanceBetween(loc.getLatitude(), loc.getLongitude(), s.optDouble("lat"), s.optDouble("lon"), d);
@@ -74,7 +79,9 @@ public class GeofenceReceiver extends BroadcastReceiver {
         String lastId = Prefs.p(c).getString("lastStoreId", "");
         long lastAt = Prefs.p(c).getLong("lastAt", 0);
         if (!s.optString("id").equals(lastId) || Prefs.p(c).getBoolean("asked", false)) return;
-        if (System.currentTimeMillis() - lastAt > 3 * 3600 * 1000L) return;
+        long since = System.currentTimeMillis() - lastAt;
+        if (since > 3 * 3600 * 1000L) return;
+        if (since < 3 * 60 * 1000L) { Prefs.log(c, "  ↳ ingen \"Fik du det hele?\": var der under 3 min"); return; }
         if (Prefs.counts(c).optInt(chain, 0) == 0) return; // listen er allerede tom
         Prefs.p(c).edit().putBoolean("asked", true).apply();
         Notifier.leave(c, chain);
