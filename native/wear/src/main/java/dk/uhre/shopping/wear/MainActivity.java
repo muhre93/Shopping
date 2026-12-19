@@ -86,7 +86,8 @@ public class MainActivity extends Activity {
         super.onNewIntent(i);
         setIntent(i);
         handleIntent(i, true);
-        if (wantVoice && paired()) { wantVoice = false; listen(); }
+        // Dobbeltklik/hurtigknap mens appen kører: start mikrofonen (men stop den ikke, hvis den allerede lytter)
+        if (wantVoice && paired()) { wantVoice = false; if (!inAppListening && !dictating) listen(); }
         else refresh();
     }
 
@@ -98,7 +99,7 @@ public class MainActivity extends Activity {
         String s = i.getStringExtra("store");
         if (s != null) { store = s; i.removeExtra("store"); getSystemService(NotificationManager.class).cancel(ArriveService.ID); }
         // "Lyt ved start": hurtigknappen åbner appen og den begynder at lytte med det samme (ikke fra notifikationer)
-        else if (fresh && prefs.getBoolean("autoListen", false)) wantVoice = true;
+        else if (fresh && prefs.getBoolean("autoListen", true)) wantVoice = true;
     }
 
     // ---------- UI ----------
@@ -160,7 +161,7 @@ public class MainActivity extends Activity {
         autoBtn = text(11, MUTED, false);
         autoBtn.setPadding(dp(8), dp(10), dp(8), dp(4));
         autoBtn.setOnClickListener(v -> {
-            boolean on = !prefs.getBoolean("autoListen", false);
+            boolean on = !prefs.getBoolean("autoListen", true);
             prefs.edit().putBoolean("autoListen", on).apply();
             showAuto();
         });
@@ -176,7 +177,7 @@ public class MainActivity extends Activity {
     }
 
     private void showAuto() {
-        autoBtn.setText("Lyt ved start: " + (prefs.getBoolean("autoListen", false) ? "til" : "fra"));
+        autoBtn.setText("Lyt ved start: " + (prefs.getBoolean("autoListen", true) ? "til" : "fra"));
     }
 
     private void render() {
