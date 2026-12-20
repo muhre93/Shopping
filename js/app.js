@@ -297,7 +297,8 @@ function renderList() {
       if (any.length) body += `<div class="any-box"><h3><i class="ti ti-map-pin"></i> + ${any.length} fra "Hvilken som helst butik"</h3>${any.sort(byChecked).map(itemHtml).join('')}</div>`;
     }
     const chk = items.filter(i => i.checked && (i.store === f || (f !== 'any' && i.store === 'any'))).length;
-    if (chk) body += `<button class="big-btn ghost small" id="delChecked"><i class="ti ti-trash"></i> Slet ${chk} afkrydsede</button>`;
+    if (chk) body += `<div style="display:flex;gap:8px"><button class="big-btn violet" id="moveCheckedStore" style="flex:2"><i class="ti ti-check"></i> Flyt ${chk} til købt</button>
+      <button class="big-btn ghost" id="delChecked" style="flex:1"><i class="ti ti-trash"></i> Slet ${chk}</button></div>`;
     if (its.length) body += `<button class="big-btn" id="buyAll"><i class="ti ti-shopping-cart-check"></i> Alt købt i ${esc(storeName(f))}</button>
       <button class="big-btn ghost small" id="clearList"><i class="ti ti-trash"></i> Slet listen til ${esc(storeName(f))}</button>`;
   }
@@ -331,6 +332,7 @@ function renderList() {
   $('#moveChecked') && ($('#moveChecked').onclick = moveChecked);
   $('#clearList') && ($('#clearList').onclick = () => clearList(f));
   $('#delChecked') && ($('#delChecked').onclick = () => deleteChecked(f));
+  $('#moveCheckedStore') && ($('#moveCheckedStore').onclick = () => moveCheckedStore(f));
 }
 const byChecked = (a, b) => (a.checked - b.checked) || (a.addedAt - b.addedAt);
 function groupsHtml(its, store, compact) {
@@ -562,6 +564,14 @@ function clearList(store) {
       toast(`${its.length} ${its.length === 1 ? 'vare' : 'varer'} slettet`, () => its.forEach(i => backend.set('items', i.id, i)), 7000);
     };
   });
+}
+// Butiksvisning: de afkrydsede (inkl. "hvor som helst") gemmes som en tur i butikken; resten bliver på listen
+async function moveCheckedStore(store) {
+  const its = openItems().filter(i => i.checked && (i.store === store || (store !== 'any' && i.store === 'any')));
+  if (!its.length) return;
+  const trip = await saveTrip(store, its);
+  const rest = openItems().filter(i => i.store === store && !i.checked).length;
+  toast(`${its.length} flyttet til købt${rest ? ` · ${rest} venter til næste gang` : ''}`, () => undoTrip(trip, its), 6000);
 }
 async function moveChecked() {
   const checked = openItems().filter(i => i.checked);

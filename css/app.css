@@ -168,3 +168,6 @@ body:has(.sheet-bg) .toast { top: calc(14px + max(env(safe-area-inset-top), var(
 .voice-text { font-size: 18px; font-weight: 700; margin: 8px 0 6px; opacity: .55; min-height: 26px; }
 .voice-text.has { opacity: 1; }
 .voice-tip { font-size: 12px; opacity: .6; }
+
+/* Dækker statuslinjen i Android-appen, så listen ikke kører op under ur og batteri */
+.sbar { position: fixed; top: 0; left: 0; right: 0; height: max(env(safe-area-inset-top), var(--sat, 0px)); background: var(--bg); z-index: 35; pointer-events: none; }
