@@ -4,7 +4,6 @@ import { localParse } from './parser.js';
 import { STORE } from './catalog.js';
 
 const PROJECT = 'shopping-3da7c';
-const FB_KEY = 'AIzaSyAp4jhfwS8IGq3Y0CEEuY1UIMujD8uqJog'; // offentlig web-nøgle; adgang styres af firestore.rules
 const ALLOWED = [/^https:\/\/muhre93\.github\.io$/, /^http:\/\/localhost(:\d+)?$/, /^https?:\/\/localhost$/, /^capacitor:\/\/localhost$/];
 
 const cors = origin => ({
@@ -21,7 +20,7 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors(origin) });
     const url = new URL(req.url);
     if (url.pathname === '/' ) return json({ ok: true, ai: !!env.GEMINI_API_KEY }, 200, origin);
-    if (url.pathname === '/watch/add' && req.method === 'POST') return watchAdd(req, origin, env);
+    if (url.pathname === '/watch/add' && req.method === 'POST') return watchRoute(req, origin, env, watchAdd);
     if (url.pathname === '/watch/list' && req.method === 'POST') return watchRoute(req, origin, env, watchList);
     if (url.pathname === '/watch/toggle' && req.method === 'POST') return watchRoute(req, origin, env, watchToggle);
     if (url.pathname === '/watch/buyall' && req.method === 'POST') return watchRoute(req, origin, env, watchBuyAll);
@@ -75,35 +74,50 @@ Sætning: """${text}"""`;
   },
 };
 
-// Uret: tekst → lokal dansk parser → varer skrives direkte i husstandens Firestore.
-// Firestore-reglerne tillader kun oprettelse, når watchToken matcher husstandens nøgle.
-async function watchAdd(req, origin, env) {
-  let b;
-  try { b = await req.json(); } catch { return json({ error: 'bad json' }, 400, origin); }
-  const hid = String(b.hid || ''), token = String(b.token || ''), text = String(b.text || '').slice(0, 400);
-  if (!/^[A-Za-z0-9]{10,40}$/.test(hid) || token.length < 20) return json({ error: 'not paired' }, 403, origin);
-  const { actions } = localParse(text, 'any');
-  const adds = actions.filter(a => a.type === 'add').slice(0, 20);
-  const added = [];
-  for (const a of adds) {
-    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    const f = {
-      name: { stringValue: a.name }, store: { stringValue: a.store }, category: { stringValue: a.category },
-      qty: a.qty == null ? { nullValue: null } : { doubleValue: a.qty },
-      unit: a.unit == null ? { nullValue: null } : { stringValue: a.unit },
-      checked: { booleanValue: false }, addedBy: { stringValue: 'watch' },
-      addedByName: { stringValue: String(b.name || 'Ur').slice(0, 30) + ' (ur)' },
-      addedAt: { integerValue: String(Date.now()) }, viaWatch: { booleanValue: true }, watchToken: { stringValue: token },
-    };
-    const bearer = await saAccess(env);
-    const r = await fetch(`${DOCS}/households/${hid}/items?documentId=${id}` + (bearer ? '' : `&key=${FB_KEY}`),
-      { method: 'POST', headers: { 'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer ' + bearer } : {}) }, body: JSON.stringify({ fields: f }) });
-    if (r.status === 403 || r.status === 401) return json({ error: 'not paired' }, 403, origin);
-    if (!r.ok) return json({ error: 'firestore ' + r.status, added }, 502, origin);
-    added.push({ name: a.name, store: a.store, storeName: STORE[a.store]?.short || STORE[a.store]?.name || a.store });
+// Uret: tekst → lokal dansk parser → varer på husstandens liste (samme regler som telefonen:
+// dubletter lægges sammen, "fjern …" og "alt er købt i …" virker). Alt skrives i ét hug.
+const norm = s => String(s || '').toLowerCase().replace(/[^a-zæøå0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+const label = k => STORE[k]?.short || STORE[k]?.name || k;
+async function watchAdd(env, hid, b) {
+  const { actions } = localParse(String(b.text || '').slice(0, 2000), 'any');
+  const buy = actions.find(a => a.type === 'buyAll');
+  if (buy) {
+    const r = await watchBuyAll(env, hid, { ...b, store: buy.store });
+    return { added: [], message: r.count ? `✓ Alt købt i ${label(buy.store)}` : `Intet på listen til ${label(buy.store)}` };
   }
-  return json({ added }, 200, origin);
+  const base = `${DOC_PATH}/households/${hid}`;
+  const open = (await openItems(env, hid)).filter(i => !i.checked);
+  const writes = [], added = [], removed = [], merged = new Map(), fresh = [];
+  // Samme forsøg sendt to gange (dårligt net) må ikke tilføje varerne to gange
+  const rid = /^[A-Za-z0-9-]{8,60}$/.test(b.rid || '') ? b.rid : crypto.randomUUID();
+  writes.push({ update: { name: `${base}/watchreq/${rid}`, fields: { at: toFs(Date.now()) } }, currentDocument: { exists: false } });
+  for (const a of actions.slice(0, 80)) {
+    const n = norm(a.name);
+    if (!n) continue;
+    if (a.type === 'remove') {
+      const pool = open.filter(i => !a.store || i.store === a.store);
+      let hit = pool.filter(i => norm(i.name) === n);
+      if (!hit.length) hit = pool.filter(i => ` ${norm(i.name)} `.includes(` ${n} `));
+      hit.forEach(i => { if (!removed.includes(i)) { removed.push(i); writes.push({ delete: `${base}/items/${i.id}` }); } });
+      continue;
+    }
+    const same = i => i.store === a.store && norm(i.name) === n && (i.unit || null) === (a.unit || null);
+    const again = fresh.find(same), ex = open.find(same);
+    if (again) again.qty = (again.qty || 1) + (a.qty || 1);
+    else if (ex) merged.set(ex.id, (merged.get(ex.id) ?? (ex.qty || 1)) + (a.qty || 1));
+    else fresh.push({ name: a.name, qty: a.qty ?? null, unit: a.unit ?? null, store: a.store, category: a.category });
+    added.push({ name: a.name, store: a.store, storeName: label(a.store) });
+  }
+  for (const [id, qty] of merged) writes.push({ update: { name: `${base}/items/${id}`, fields: { qty: toFs(qty) } }, updateMask: { fieldPaths: ['qty'] }, currentDocument: { exists: true } });
+  fresh.forEach((f, k) => writes.push({ update: { name: `${base}/items/${newId()}`, fields: Object.fromEntries(Object.entries({
+    ...f, checked: false, addedBy: 'watch', addedByName: String(b.name || 'Ur').slice(0, 30) + ' (ur)', addedAt: Date.now() + k, viaWatch: true }).map(([x, v]) => [x, toFs(v)])) } }));
+  if (added.length || removed.length) {
+    try { await fs(env, `${DOCS}:commit`, { method: 'POST', body: JSON.stringify({ writes }) }); }
+    catch (e) { if (e.status !== 409) throw e; } // allerede gemt i første forsøg
+  }
+  return { added, ...(removed.length && !added.length ? { message: `✓ Fjernet: ${removed.map(i => i.name).join(', ')}` } : {}) };
 }
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 // ---------- Fuld adgang for uret (kræver hemmeligheden FIREBASE_SA = servicekonto-JSON) ----------
 const DOCS = `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents`;
@@ -149,7 +163,7 @@ function fromFs(x) {
 async function fs(env, path, opts = {}) {
   const t = await saAccess(env);
   const r = await fetch(path.startsWith('http') ? path : DOCS + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t, ...(opts.headers || {}) } });
-  if (!r.ok) throw new Error('firestore ' + r.status);
+  if (!r.ok) throw Object.assign(new Error('firestore ' + r.status), { status: r.status });
   return r.json();
 }
 async function watchRoute(req, origin, env, fn) {
@@ -199,7 +213,8 @@ async function watchToggle(env, hid, b) {
 async function watchBuyAll(env, hid, b) {
   const store = String(b.store || '');
   if (!STORE[store]) throw new Error('bad store');
-  const its = (await openItems(env, hid)).filter(i => i.store === store);
+  // Afkrydsede "hvor som helst"-varer er taget på samme tur
+  const its = (await openItems(env, hid)).filter(i => i.store === store || (i.store === 'any' && i.checked));
   if (!its.length) return { ok: true, count: 0 };
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const trip = { id, store, date: Date.now(), by: 'watch', byName: String(b.name || 'Ur').slice(0, 30),

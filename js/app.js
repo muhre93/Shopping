@@ -13,8 +13,16 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = s => String(s || '').toLowerCase().replace(/[^a-zæøå0-9 ]/g, '').replace(/\s+/g, ' ').trim();
-const kr = n => (n == null || n === '' || isNaN(n) ? '' : new Intl.NumberFormat('da-DK', { maximumFractionDigits: 2 }).format(n) + ' kr');
-const today = () => new Date().toISOString().slice(0, 10);
+const kr = n => (n == null || n === '' || isNaN(n) ? '' : new Intl.NumberFormat('da-DK', { minimumFractionDigits: Number.isInteger(Number(n)) ? 0 : 2, maximumFractionDigits: 2 }).format(n) + ' kr');
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const today = () => ymd(new Date()); // dansk dato (ikke UTC – ellers er det "i går" efter midnat)
+// "8.995,50", "8995,5", "49.95" og "6.499" forstås alle rigtigt
+function parseAmount(v) {
+  let s = String(v || '').replace(/[^\d.,-]/g, '');
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if (!/^-?\d+\.\d{1,2}$/.test(s)) s = s.replace(/\./g, '');
+  return parseFloat(s);
+}
 const fmtDate = d => (d ? new Date(d).toLocaleDateString('da-DK', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 
 // ---------- Tilstand ----------
@@ -50,6 +58,7 @@ function sheet(html, mount) {
   bg.className = 'sheet-bg';
   bg.innerHTML = `<div class="sheet" role="dialog"><div class="grab"></div>${html}</div>`;
   const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
+  bg._close = close;
   const onKey = e => e.key === 'Escape' && close();
   bg.addEventListener('click', e => { if (e.target === bg) close(); });
   document.addEventListener('keydown', onKey);
@@ -70,9 +79,10 @@ async function start() {
   if (r.state !== 'ready') return renderGate(r.state);
   boot();
 }
+let itemsReady; const itemsLoaded = new Promise(r => { itemsReady = r; });
 function boot() {
   $('#nav').classList.remove('hidden');
-  subscribe('items', a => { S.items = a; syncCounts(); if (S.view === 'list') renderList(); });
+  subscribe('items', a => { S.items = a; itemsReady(); syncCounts(); if (S.view === 'list') renderList(); });
   subscribe('trips', a => { S.trips = a.sort((x, y) => y.date - x.date); if (S.view === 'list') renderList(); });
   subscribe('receipts', a => { S.receipts = a; updateBadges(); if (S.view === 'receipts') renderReceipts(); });
   subscribe('settings', a => { S.settings = a.find(x => x.id === 'main') || {}; render(); });
@@ -85,13 +95,18 @@ function boot() {
 }
 function go(view) {
   S.view = view;
+  if (voice && view !== 'list') finishVoice(true); // skifter man fane, gemmes det sagte
   $$('.nav-btn').forEach(b => b.classList.toggle('on', b.dataset.view === view));
-  const fab = $('#fab');
-  fab.classList.toggle('violet', view === 'receipts');
-  fab.innerHTML = view === 'receipts' ? '<i class="ti ti-plus"></i>' : '<i class="ti ti-microphone"></i>';
-  fab.setAttribute('aria-label', view === 'receipts' ? 'Tilføj kvittering' : 'Indtal varer');
+  setFab();
   window.scrollTo(0, 0);
   render();
+}
+function setFab() {
+  const fab = $('#fab'), rc = S.view === 'receipts';
+  fab.classList.toggle('violet', rc);
+  fab.classList.remove('listening');
+  fab.innerHTML = rc ? '<i class="ti ti-plus"></i>' : '<i class="ti ti-microphone"></i>';
+  fab.setAttribute('aria-label', rc ? 'Tilføj kvittering' : 'Indtal varer');
 }
 function render() {
   if (S.view === 'list') renderList();
@@ -126,11 +141,13 @@ function renderFatal(e) {
 async function findHere(manual) {
   try {
     const r = await detectCurrentStore(dev.radius);
+    S.storesOk = true;
     syncNativeStores();
     if (r.store && !isSnoozed(r.store.chain)) {
       const changed = S.here?.id !== r.store.id;
       S.here = r.store;
-      if (changed || manual) S.filter = r.store.chain;
+      // Er appen lige åbnet fra en butiksbesked, bliver den på den butik
+      if (manual || (changed && Date.now() - (S.launchAt || 0) > 120000)) S.filter = r.store.chain;
     } else S.here = r.store && manual ? r.store : null;
     if (S.view === 'list') renderList();
     return r;
@@ -157,16 +174,23 @@ function syncNativeStores() {
   syncTimer = setTimeout(() => {
     let c = null;
     try { c = JSON.parse(localStorage.getItem('md_stores_cache')); } catch {}
+    // Er butikkerne ikke tjekket mod den aktuelle placering, sendes kun cirkel og ventetid (ellers kunne gamle butikker overskrive de rigtige)
+    if (!S.storesOk) return SN.setup({ radius: dev.radius, dwellMs: dev.dwell * 1000 }).catch(e => console.warn(e));
     if (!c?.center) return; // også med 0 butikker: område-zonen skal sættes, så nye butikker hentes når du flytter dig
     SN.setup({ stores: c.stores.map(s => ({ id: s.id, chain: s.chain, name: s.name, lat: s.lat, lon: s.lon })),
       radius: dev.radius, dwellMs: dev.dwell * 1000, centerLat: c.center.lat, centerLon: c.center.lon }).catch(e => console.warn(e));
   }, 600);
 }
-function handleLaunch(d) {
+async function handleLaunch(d) {
   if (!d?.store) return;
+  S.launchAt = Date.now();
   if (S.view !== 'list') go('list');
   S.filter = d.store; renderList();
-  if (d.action === 'buyAll') buyAll(d.store);
+  if (d.action === 'buyAll') {
+    // Startes appen fra beskeden, skal listen først være hentet
+    await Promise.race([itemsLoaded, new Promise(r => setTimeout(r, 8000))]);
+    buyAll(d.store);
+  }
 }
 async function applyInsets() {
   try {
@@ -179,14 +203,24 @@ async function nativeBoot() {
   if (NSR) nativeVoiceSetup();
   setTimeout(applyInsets, 800);
   SN.addListener('launch', handleLaunch);
+  SN.addListener('back', onBack);
   try { handleLaunch(await SN.getLaunch()); } catch {}
-  syncCounts();
-  if (backend.mode === 'firebase') { await ensureWatchToken(); pairWatch(false); }
+  if (backend.mode === 'firebase') ensureWatchToken().then(() => pairWatch(false)).catch(e => console.warn(e));
   // Første gang: vis opsætningen af notifikationer
   if (!localStorage.getItem('md_native_intro')) { localStorage.setItem('md_native_intro', '1'); setTimeout(nativeSetupSheet, 800); }
 }
-async function ensureWatchToken() {
+// Androids tilbage-knap: luk det øverste ark → tilbage til listen → læg appen i baggrunden
+function onBack() {
+  if (voice) return finishVoice(false);
+  const open = $$('.sheet-bg').pop();
+  if (open) return open._close();
+  if (S.view !== 'list') return go('list');
+  if (S.filter !== 'all') { S.filter = 'all'; return renderList(); }
+  SN.minimize();
+}
+async function ensureWatchToken(force) {
   const hh = backend.household;
+  if (hh && !hh.watchToken && !force) await backend.refreshHousehold();
   if (hh && !hh.watchToken) {
     const a = new Uint8Array(24); crypto.getRandomValues(a);
     await backend.updateHousehold({ watchToken: [...a].map(b => b.toString(16).padStart(2, '0')).join('') });
@@ -304,6 +338,9 @@ function renderList() {
   }
 
   const quick = quickItems().filter(q => !items.some(i => norm(i.name) === q.n)).slice(0, 12);
+  // Listen tegnes om, hver gang den anden retter noget – bevar det, man er ved at skrive
+  const old = $('#addInput');
+  const draft = old ? { v: old.value, f: document.activeElement === old, a: old.selectionStart, b: old.selectionEnd, d: old.disabled, c: $('.chips')?.scrollLeft, q: $('.quick')?.scrollLeft } : null;
   $('#app').innerHTML = `
     <div class="top"><div style="display:flex;align-items:center;gap:10px;min-width:0"><h1 class="hand">${esc(title)}</h1>${hereSticker}</div>
       <div style="display:flex"><button class="icon-btn" id="hist" aria-label="Købt-historik"><i class="ti ti-history"></i></button><button class="icon-btn" id="gear" aria-label="Indstillinger"><i class="ti ti-settings"></i></button></div></div>
@@ -320,6 +357,13 @@ function renderList() {
 
   $('#gear').onclick = () => go('settings');
   $('#hist').onclick = historySheet;
+  if (draft) {
+    const n = $('#addInput');
+    n.value = draft.v; n.disabled = draft.d;
+    if (draft.f) { n.focus({ preventScroll: true }); n.setSelectionRange(draft.a, draft.b); }
+    $('.chips').scrollLeft = draft.c || 0;
+    if ($('.quick')) $('.quick').scrollLeft = draft.q || 0;
+  }
   $('#snooze') && ($('#snooze').onclick = () => { dev.snooze[S.here.chain] = today(); saveDev(); SN?.snooze({ chain: S.here.chain }); S.filter = 'all'; toast(`${storeName(S.here.chain)} er sat på pause i dag`); S.here = null; renderList(); });
   $$('.chip[data-f]').forEach(c => c.onclick = () => { S.filter = c.dataset.f; renderList(); });
   $('#pickStore').onclick = pickStoreSheet;
@@ -361,17 +405,21 @@ function toggle(id) {
 }
 
 async function addFromText(text) {
-  const input = $('#addInput');
-  if (input) input.disabled = true;
+  if ($('#addInput')) $('#addInput').disabled = true;
   const defaultStore = S.filter === 'all' ? 'any' : S.filter;
   const r = await smartParse(text, { defaultStore, workerUrl: CONFIG.workerUrl, useAi: dev.useAi });
-  if (input) input.disabled = false;
+  const inp = $('#addInput');
+  if (inp) { inp.disabled = false; if (r.actions.length) inp.value = ''; }
   const adds = r.actions.filter(a => a.type === 'add');
   const created = [], merged = [];
   for (const a of r.actions) {
     if (a.type === 'buyAll') { S.lastSource = ''; return buyAll(a.store); }
     if (a.type === 'remove') {
-      const hit = openItems().filter(i => norm(i.name).startsWith(norm(a.name)) && (!a.store || i.store === a.store));
+      // Hele ord: "fjern mælk" må ikke tage Mælkesnitter med, og et tomt navn må ikke ramme alt
+      const want = norm(a.name);
+      const pool = want ? openItems().filter(i => !a.store || i.store === a.store) : [];
+      let hit = pool.filter(i => norm(i.name) === want);
+      if (!hit.length) hit = pool.filter(i => ` ${norm(i.name)} `.includes(` ${want} `));
       hit.forEach(i => backend.remove('items', i.id));
       if (hit.length) toast(`Fjernet: ${hit.map(i => i.name).join(', ')}`, () => hit.forEach(i => backend.set('items', i.id, i)));
       else toast(`Fandt ikke "${a.name}" på listen`);
@@ -455,7 +503,7 @@ async function buyAll(store) {
   const trip = await saveTrip(store, its);
   toast(`Alt købt i ${storeName(store)}`, () => undoTrip(trip, its), 6000);
   const any = store !== 'any' ? openItems().filter(i => i.store === 'any') : [];
-  if (any.length) askAnyItems(store, any, trip);
+  if (any.length) askAnyItems(store, any, trip, its);
   else askReceipt(store, trip);
 }
 async function saveTrip(store, its) {
@@ -466,10 +514,12 @@ async function saveTrip(store, its) {
   return trip;
 }
 function undoTrip(trip, its) {
+  trip.undone = true;
+  $$('.sheet-bg').forEach(b => b._close()); // spørgsmål om bon/varer hører til turen, der fortrydes
   its.forEach(i => backend.set('items', i.id, i));
   backend.remove('trips', trip.id);
 }
-function askAnyItems(store, any, trip) {
+function askAnyItems(store, any, trip, its) {
   sheet(`<h2>Tog du også dem her?</h2><p style="margin:0 2px 10px;color:var(--ink-2)">Varer fra "Hvilken som helst butik"</p>
     <div class="card" style="padding:6px 12px">${any.map(i => `<label class="switch" style="margin:0;color:var(--ink);font-size:16px"><span>${esc(qtyLabel(i) ? qtyLabel(i) + ' ' : '')}${esc(i.name)}</span><input type="checkbox" value="${i.id}" ${i.checked ? 'checked' : ''}></label>`).join('')}</div>
     <div class="actions"><button class="big-btn ghost" id="aNo">Nej</button><button class="big-btn" id="aYes">Ja, de valgte</button></div>`,
@@ -478,7 +528,9 @@ function askAnyItems(store, any, trip) {
       const ids = $$('input:checked', el).map(x => x.value);
       const picked = any.filter(i => ids.includes(i.id));
       if (picked.length) {
-        await backend.update('trips', trip.id, { items: [...trip.items, ...picked.map(i => ({ name: i.name, qty: i.qty ?? null, unit: i.unit ?? null, category: i.category, from: 'any' }))] });
+        its.push(...picked); // så Fortryd også lægger dem tilbage
+        trip.items = [...trip.items, ...picked.map(i => ({ name: i.name, qty: i.qty ?? null, unit: i.unit ?? null, category: i.category, from: 'any' }))];
+        await backend.update('trips', trip.id, { items: trip.items });
         picked.forEach(i => backend.remove('items', i.id));
       }
       close(); askReceipt(store, trip);
@@ -610,6 +662,7 @@ function nativeVoiceSetup() {
     if (d.type === 'ready') { setVoiceReady(); return; }
     if (d.type === 'error') {
       if (d.text === 'perm') { finishVoice(false); toast('Giv appen lov til at bruge mikrofonen'); }
+      else if (d.text === 'lang') { finishVoice(false); toast('Dansk talegenkendelse mangler på telefonen – hent dansk under Google → Stemme'); }
       else if (d.text === 'network') toast('Talegenkendelsen mangler net');
       return;
     }
@@ -618,12 +671,15 @@ function nativeVoiceSetup() {
   });
 }
 async function startNative() {
-  voice = { committed: '', session: '', timer: null, said: false, native: true };
+  const mine = voice = { committed: '', session: '', timer: null, said: false, native: true };
   showVoice(true);
-  armTimer();
   nativeVoiceSetup();
-  try { await SN.voiceStart(); }
-  catch (e) { finishVoice(false); toast(/perm/.test(e?.message || '') ? 'Giv appen lov til at bruge mikrofonen' : (e?.message || 'Talegenkendelse virker ikke')); }
+  try {
+    await SN.voiceStart(); // kan vente på, at man svarer på mikrofon-tilladelsen
+    if (voice !== mine) return SN.voiceStop().catch(() => {}); // annulleret imens: lad ikke mikrofonen køre videre
+    if (!mine.said) armTimer();
+  }
+  catch (e) { if (voice === mine) finishVoice(false); toast(/perm/.test(e?.message || '') ? 'Giv appen lov til at bruge mikrofonen' : (e?.message || 'Talegenkendelse virker ikke')); }
 }
 function startRec(SR) {
   rec = new SR();
@@ -694,16 +750,19 @@ function finishVoice(submit, fromNative) {
   if (NSR) { if (!fromNative) { try { SN.voiceStop(); } catch {} } }
   else { try { rec.onend = null; rec.stop(); } catch {} }
   $('.voice')?.remove();
-  const fab = $('#fab'); fab.classList.remove('listening'); fab.innerHTML = '<i class="ti ti-microphone"></i>';
+  setFab();
   if (submit && text) { const inp = $('#addInput'); if (inp) inp.value = text; addFromText(text); }
 }
 
 // ---------- Kvitteringer ----------
 function warrantyUntil(r) {
   if (!r.warrantyMonths || !r.date) return null;
-  const d = new Date(r.date); d.setMonth(d.getMonth() + Number(r.warrantyMonths)); return d;
+  const d = new Date(r.date + 'T00:00:00'), day = d.getDate();
+  d.setMonth(d.getMonth() + Number(r.warrantyMonths));
+  if (d.getDate() !== day) d.setDate(0); // 31. aug. + 6 md. = 28. feb., ikke 3. marts
+  return d;
 }
-function daysLeft(r) { const u = warrantyUntil(r); return u ? Math.ceil((u - new Date(today())) / 864e5) : null; }
+function daysLeft(r) { const u = warrantyUntil(r); return u ? Math.round((u - new Date(today() + 'T00:00:00')) / 864e5) : null; }
 function warrantyBadge(r) {
   const d = daysLeft(r);
   if (d == null) return '';
@@ -737,7 +796,7 @@ function renderReceipts() {
     <div class="stat"><div><b>${groceries ? kr(Math.round(groceries)) : '–'}</b><span>Dagligvarer i ${monthName}</span></div><div><b>${onW}</b><span>På garanti</span></div></div>
     <input class="search" id="rcSearch" type="search" placeholder="Søg: støvsuger, Bilka, serienummer…" value="${esc(S.rcSearch)}">
     <div class="chips">${filters.map(([k, l]) => `<button class="chip ${f === k && !q ? 'on' : ''}" data-rf="${esc(k)}">${esc(l)}</button>`).join('')}</div>
-    ${list.length ? list.map(rcHtml).join('') : `<div class="empty"><i class="ti ti-receipt"></i><p class="hand">${q ? 'Ingen fund' : f === 'garanti' ? 'Intet på garanti' : 'Ingen kvitteringer'}</p><p>${q ? 'Prøv et andet ord.' : 'Tryk på kameraet for at tilføje en kvittering.'}</p></div>`}`;
+    ${list.length ? list.map(rcHtml).join('') : `<div class="empty"><i class="ti ti-receipt"></i><p class="hand">${q ? 'Ingen fund' : f === 'garanti' ? 'Intet på garanti' : 'Ingen kvitteringer'}</p><p>${q ? 'Prøv et andet ord.' : 'Tryk på plusset for at tilføje en kvittering.'}</p></div>`}`;
 
   $('#gear').onclick = () => go('settings');
   const s = $('#rcSearch');
@@ -773,7 +832,7 @@ function receiptForm(r = {}, initialFile = null) {
     <div id="fileBox"></div>
     <label>Hvad *</label><input id="rTitle" value="${esc(r.title || '')}" placeholder="Fx Robotplæneklipper">
     <div class="row2"><div><label>Butik</label><input id="rStore" value="${esc(r.store || '')}" placeholder="Fx Elgiganten"></div>
-    <div><label>Beløb (kr)</label><input id="rAmount" inputmode="decimal" value="${r.amount ?? ''}" placeholder="0"></div></div>
+    <div><label>Beløb (kr)</label><input id="rAmount" inputmode="decimal" value="${String(r.amount ?? '').replace('.', ',')}" placeholder="0"></div></div>
     <label>Dato *</label><input id="rDate" type="date" value="${esc(r.date || today())}">
     <label>Kategori</label><div class="seg" id="rCat">${cats.map(c => `<button type="button" data-c="${esc(c)}" class="${c === cat ? 'on' : ''}">${esc(c)}</button>`).join('')}</div>
     <label>Garanti / reklamationsret</label><div class="seg" id="rW">${wOpts.map(([m, l]) => `<button type="button" data-m="${m}" class="${m === wm ? 'on' : ''}">${l}</button>`).join('')}<button type="button" data-m="x" class="${!wOpts.some(o => o[0] === wm) ? 'on' : ''}">Andet</button></div>
@@ -815,7 +874,7 @@ function receiptForm(r = {}, initialFile = null) {
       const title = $('#rTitle', el).value.trim(), date = $('#rDate', el).value;
       if (!title || !date) { $('#rErr', el).textContent = 'Udfyld mindst "Hvad" og dato.'; return; }
       if ($('#wCustom', el).classList.contains('hidden') === false) wm = parseInt($('#rWm', el).value, 10) || 0;
-      const amount = parseFloat(($('#rAmount', el).value || '').replace(/\./g, '').replace(',', '.'));
+      const amount = parseAmount($('#rAmount', el).value);
       const id = r.id || newId();
       const doc = { ...r, id, title, date, store: $('#rStore', el).value.trim(), amount: isNaN(amount) ? null : amount, category: cat,
         warrantyMonths: wm, serial: $('#rSerial', el).value.trim(), note: $('#rNote', el).value.trim(),
@@ -857,7 +916,8 @@ async function receiptDetail(id) {
     ${r.note ? `<div class="note">${esc(r.note)}</div>` : ''}
     <div class="actions"><button class="big-btn ghost small" id="dDel"><i class="ti ti-trash"></i> Slet</button><button class="big-btn ghost small" id="dShare"><i class="ti ti-share"></i> Del</button><button class="big-btn violet small" id="dEdit"><i class="ti ti-edit"></i> Ret</button></div>`,
   async (el, close) => {
-    let blob = null;
+    let blob = null, dataUrl = null;
+    const fileName = r.file?.type === 'pdf' ? (r.file.name || 'kvittering.pdf') : `${r.title}.jpg`;
     $('#dEdit', el).onclick = () => { close(); receiptForm(r); };
     let armed = false;
     $('#dDel', el).onclick = async () => {
@@ -870,6 +930,8 @@ async function receiptDetail(id) {
     $('#dShare', el).onclick = async () => {
       const text = `${r.title}${r.store ? ' – ' + r.store : ''}, købt ${fmtDate(r.date)}${r.amount != null ? ', ' + kr(r.amount) : ''}${r.serial ? '. Serienr. ' + r.serial : ''}`;
       try {
+        // Android-appen: del selve filen via Androids egen delemenu
+        if (NATIVE && dataUrl) return await SN.shareFile({ data: dataUrl, name: fileName, text });
         if (blob && navigator.canShare?.({ files: [new File([blob], r.file.name, { type: blob.type })] })) {
           await navigator.share({ title: r.title, text, files: [new File([blob], r.file.type === 'pdf' ? (r.file.name || 'kvittering.pdf') : `${r.title}.jpg`, { type: blob.type })] });
         } else if (navigator.share) await navigator.share({ title: r.title, text });
@@ -879,13 +941,19 @@ async function receiptDetail(id) {
     if (r.file) {
       try {
         const parts = await backend.getChunks(id, r.file.chunks);
-        const dataUrl = parts.join('');
+        if (parts.some(p => !p)) throw new Error('mangler');
+        dataUrl = parts.join('');
         if (!dataUrl) throw new Error('mangler');
         blob = dataUrlToBlob(dataUrl);
         const url = URL.createObjectURL(blob);
         $('#pv', el).innerHTML = r.file.type === 'pdf'
           ? `<a class="big-btn ghost" style="margin:16px;width:auto" href="${url}" target="_blank" rel="noopener" download="${esc(r.file.name || 'kvittering.pdf')}"><i class="ti ti-file-type-pdf"></i> Åbn PDF</a>`
           : `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="Kvittering"></a>`;
+        // Android-appen kan ikke selv vise PDF'er: åbn i telefonens egen fremviser
+        if (NATIVE) $('#pv a', el).onclick = async e => {
+          e.preventDefault();
+          try { await SN.openFile({ data: dataUrl, name: fileName }); } catch (x) { toast(x.message || 'Kunne ikke åbne filen'); }
+        };
       } catch { $('#pv', el).innerHTML = '<p style="color:var(--ink-3);padding:12px;text-align:center">Bilaget er ikke hentet endnu. Prøv igen, når der er net.</p>'; }
     }
   });
@@ -961,7 +1029,7 @@ function renderSettings() {
       ${CONFIG.workerUrl ? `<label class="switch">Brug AI til at forstå tekst og tale<input type="checkbox" id="useAi" ${dev.useAi ? 'checked' : ''}></label><div class="note">Teksten sendes til Googles gratis Gemini-model. Slået fra bruges appens egen danske parser.</div>`
         : '<p class="sub">Appens egen danske parser bruges. AI kan slås til senere med en gratis Gemini-nøgle.</p>'}
     </div>
-    <p style="text-align:center;color:var(--ink-3);font-size:12px">Indkøb · version 1.2 · ${local ? 'lokal' : esc(hh.name || 'husstand')}</p>`;
+    <p style="text-align:center;color:var(--ink-3);font-size:12px">Indkøb · version 1.3 · ${local ? 'lokal' : esc(hh.name || 'husstand')}</p>`;
 
   $('#back').onclick = () => go('list');
   $('#logout') && ($('#logout').onclick = () => backend.logout());
@@ -988,12 +1056,12 @@ function renderSettings() {
     $('#nDiag').onclick = diagnosticsSheet;
     $('#nTest').onclick = async () => {
       try { const r = await SN.testNotification(); toast(`Test sendt (${storeName(r.store)}) – se telefon og ur`); }
-      catch { toast('Kunne ikke sende test – er notifikationer slået til?'); }
+      catch { toast('Kunne ikke sende test – slå notifikationer til under Opsætning'); }
     };
     $('#wPair') && ($('#wPair').onclick = () => pairWatch(true));
-    $('#wNew') && ($('#wNew').onclick = async () => { await backend.updateHousehold({ watchToken: null }); await ensureWatchToken(); await pairWatch(true); });
+    $('#wNew') && ($('#wNew').onclick = async () => { await backend.updateHousehold({ watchToken: null }); await ensureWatchToken(true); await pairWatch(true); });
   }
-  $$('[data-unsnooze]').forEach(b => b.onclick = () => { delete dev.snooze[b.dataset.unsnooze]; saveDev(); renderSettings(); });
+  $$('[data-unsnooze]').forEach(b => b.onclick = () => { delete dev.snooze[b.dataset.unsnooze]; saveDev(); SN?.snooze({ chain: b.dataset.unsnooze, off: true }); renderSettings(); });
   $('#testGeo').onclick = async () => {
     const out = $('#geoOut'); out.textContent = 'Finder din placering…';
     try {

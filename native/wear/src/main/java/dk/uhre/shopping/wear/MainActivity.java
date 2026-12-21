@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
     private boolean busy, armedBuyAll, wantVoice;
     // Diktat i flere bidder: uret åbner mikrofonen igen efter hver sætning, indtil du er stille
     private final ArrayList<String> spoken = new ArrayList<>();
-    private boolean dictating;
+    private boolean dictating, permsPending, loaded;
     private int emptyRounds;
     // "færdig" (eller "slut" / "det var det") afslutter; ordet tilføjes ikke som vare
     private static final java.util.regex.Pattern DONE = java.util.regex.Pattern.compile(
@@ -76,9 +76,12 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("watch", MODE_PRIVATE);
         buildUi();
         handleIntent(getIntent(), b == null);
+        // Spørg om begge tilladelser på én gang (Android afviser to spørgsmål samtidig)
+        ArrayList<String> ask = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) ask.add(Manifest.permission.POST_NOTIFICATIONS);
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) ask.add(Manifest.permission.RECORD_AUDIO);
+        if (b == null && !ask.isEmpty()) { permsPending = true; requestPermissions(ask.toArray(new String[0]), 9); }
         loadPairing();
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, 9);
     }
 
     @Override
@@ -181,6 +184,18 @@ public class MainActivity extends Activity {
     }
 
     private void render() {
+        renderInner();
+        if (inAppListening) showListening(true);
+    }
+    /** Mens der lyttes, skjules listen, så teksten er lige foran én (ikke nederst under en lang liste). */
+    private void showListening(boolean on) {
+        list.setVisibility(on ? View.GONE : View.VISIBLE);
+        if (on) buyAll.setVisibility(View.GONE);
+        autoBtn.setVisibility(on ? View.GONE : View.VISIBLE);
+        scroll.scrollTo(0, 0);
+    }
+
+    private void renderInner() {
         list.removeAllViews();
         armedBuyAll = false;
         if (stores.length() == 0) {
@@ -342,7 +357,8 @@ public class MainActivity extends Activity {
             subtitle.setText("Telefon: Indkøb → Indstillinger → Ur → Forbind ur");
             return;
         }
-        if (wantVoice) { wantVoice = false; listen(); }
+        if (wantVoice && !permsPending) { wantVoice = false; listen(); }
+        if (!inAppListening) flush();
         refresh();
     }
     private boolean paired() { return !prefs.getString("token", "").isEmpty() && !prefs.getString("hid", "").isEmpty(); }
@@ -379,9 +395,11 @@ public class MainActivity extends Activity {
         if (!paired()) return;
         call("/watch/list", null, (code, r) -> {
             if (code == 200) {
+                loaded = true;
                 items = r.optJSONArray("items") != null ? r.optJSONArray("items") : new JSONArray();
                 stores = r.optJSONArray("stores") != null ? r.optJSONArray("stores") : new JSONArray();
-                status.setText("");
+                // Ryd kun gamle fejl – kvitteringen "✓ Mælk → Netto" og det, man er ved at sige, skal blive stående
+                if (status.getText().toString().startsWith("Ingen forbindelse")) status.setText("");
                 render();
             } else if (code == 503) {
                 title.setText("Indkøb");
@@ -457,6 +475,11 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
         super.onRequestPermissionsResult(req, perms, res);
+        if (req == 9) {
+            permsPending = false;
+            if (wantVoice && paired()) { wantVoice = false; listen(); }
+            return;
+        }
         if (req == REQ_MIC) {
             if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) startInApp();
             else { spoken.clear(); dictating = true; emptyRounds = 0; listenOnce(); } // reserve: Androids tale-vindue
@@ -471,6 +494,7 @@ public class MainActivity extends Activity {
         mic.setBackgroundResource(R.drawable.pill_coral);
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); // skærmen må ikke slukke midt i
         status.setText("Gør klar…");
+        showListening(true);
         buzz(15);
         voice.start();
         ui.postDelayed(watchdog, 5000);
@@ -504,6 +528,9 @@ public class MainActivity extends Activity {
                 break;
             case "error":
                 if ("perm".equals(text)) { inAppListening = false; resetMic(); status.setText("Giv uret lov til mikrofonen"); }
+                else if ("lang".equals(text)) { // reserve: Androids eget tale-vindue
+                    inAppListening = false; resetMic(); spoken.clear(); dictating = true; emptyRounds = 0; listenOnce();
+                }
                 else if ("network".equals(text)) status.setText("Talegenkendelsen mangler net…");
                 break;
         }
@@ -518,6 +545,8 @@ public class MainActivity extends Activity {
         getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         mic.setText("🎤");
         mic.setBackgroundResource(R.drawable.pill_violet);
+        showListening(false);
+        if (loaded) render();
     }
 
     @Override
@@ -589,16 +618,37 @@ public class MainActivity extends Activity {
         send(all);
     }
 
+    // Kø: det sagte gemmes på uret, til det er sendt – også hvis der ikke er net lige nu
+    private JSONArray queue() { try { return new JSONArray(prefs.getString("queue", "[]")); } catch (Exception e) { return new JSONArray(); } }
+
     private void send(String text) {
+        JSONArray q = queue();
+        try { q.put(new JSONObject().put("text", text).put("rid", java.util.UUID.randomUUID().toString())); } catch (Exception ignored) {}
+        prefs.edit().putString("queue", q.toString()).apply();
+        flush();
+    }
+
+    private void flush() {
+        JSONObject first = queue().optJSONObject(0);
+        if (busy || first == null) return;
         busy = true;
+        String text = first.optString("text");
         status.setText("„" + text + "“ – sender…");
         JSONObject b = new JSONObject();
-        try { b.put("text", text); } catch (Exception ignored) {}
+        try { b.put("text", text); b.put("rid", first.optString("rid")); } catch (Exception ignored) {}
         call("/watch/add", b, (code, r) -> {
             busy = false;
-            if (code == 200) {
-                JSONArray added = r.optJSONArray("added");
-                if (added == null || added.length() == 0) { status.setText("Fandt ingen varer i „" + text + "“"); return; }
+            if (code != 200) {
+                status.setText(code == 403 ? "Forbind uret igen fra telefonen" : "Ikke sendt endnu: „" + text + "“. Prøver igen, når du åbner appen");
+                return;
+            }
+            JSONArray q = queue();
+            q.remove(0);
+            prefs.edit().putString("queue", q.toString()).apply();
+            JSONArray added = r.optJSONArray("added");
+            if (r.has("message")) status.setText(r.optString("message"));
+            else if (added == null || added.length() == 0) status.setText("Fandt ingen varer i „" + text + "“");
+            else {
                 StringBuilder s = new StringBuilder("✓ ");
                 for (int i = 0; i < added.length() && i < 4; i++) {
                     JSONObject a = added.optJSONObject(i);
@@ -607,10 +657,10 @@ public class MainActivity extends Activity {
                 }
                 if (added.length() > 4) s.append(" +").append(added.length() - 4);
                 status.setText(s.toString());
-                buzz(60);
                 store = added.optJSONObject(0).optString("store");
-                refresh();
-            } else status.setText(code == 403 ? "Forbind uret igen fra telefonen" : "Ingen forbindelse – prøv igen");
+            }
+            buzz(60);
+            if (q.length() > 0) flush(); else refresh();
         });
     }
 

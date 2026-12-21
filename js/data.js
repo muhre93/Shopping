@@ -108,10 +108,17 @@ class FirebaseBackend {
     if (NATIVE) { try { await window.Capacitor.Plugins.FirebaseAuthentication.signOut(); } catch {} }
     await this.A.signOut(this.auth); location.reload();
   }
+  async _findHouseholds() {
+    const F = this.F;
+    const q = F.query(F.collection(this.db, 'households'), F.where('memberEmails', 'array-contains', this.user.email));
+    // Telefonens egen kopi først, så appen åbner med det samme – også med dårligt signal i butikken
+    try { const c = await F.getDocsFromCache(q); if (!c.empty) return c; } catch {}
+    return F.getDocsFromServer(q);
+  }
   async _afterLogin(u) {
     this.user = { uid: u.uid, name: u.displayName || u.email, email: (u.email || '').toLowerCase(), photo: u.photoURL };
     const F = this.F;
-    const snap = await F.getDocs(F.query(F.collection(this.db, 'households'), F.where('memberEmails', 'array-contains', this.user.email)));
+    const snap = await this._findHouseholds();
     const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     if (!list.length) return { state: 'nohousehold' };
     const pref = localStorage.getItem('md_household');
@@ -126,6 +133,11 @@ class FirebaseBackend {
     await F.setDoc(ref, { name, owner: this.user.uid, memberEmails: [this.user.email], createdAt: Date.now() });
     localStorage.setItem('md_household', ref.id);
     return this._afterLogin(this.auth.currentUser);
+  }
+  // Frisk kopi fra serveren (bruges før der laves en ny ur-nøgle, så en gyldig nøgle ikke overskrives)
+  async refreshHousehold() {
+    const d = await this.F.getDocFromServer(this.F.doc(this.db, 'households', this.household.id));
+    if (d.exists()) Object.assign(this.household, d.data());
   }
   async updateHousehold(patch) { await this.F.updateDoc(this.F.doc(this.db, 'households', this.household.id), patch); Object.assign(this.household, patch); }
   _col(col) { return this.F.collection(this.db, 'households', this.household.id, col); }
@@ -155,7 +167,8 @@ class FirebaseBackend {
   }
   async removeChunks(rid, n) {
     const F = this.F;
-    for (let i = 0; i < n; i++) await F.deleteDoc(F.doc(this.db, 'households', this.household.id, 'receipts', rid, 'chunks', String(i)));
+    // uden at vente: ellers hænger "Gemmer…", når der ikke er net
+    for (let i = 0; i < n; i++) F.deleteDoc(F.doc(this.db, 'households', this.household.id, 'receipts', rid, 'chunks', String(i))).catch(e => console.warn(e));
   }
 }
 const clean = o => JSON.parse(JSON.stringify(o, (k, v) => (v === undefined ? null : v)));

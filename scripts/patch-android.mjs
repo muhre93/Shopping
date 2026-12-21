@@ -78,4 +78,6 @@ must(m, /<\/application>/, '</application>');
 m = m.replace('</application>', receivers);
 m = m.replace('</manifest>', `${perms}\n${m.includes('<queries>') ? '' : queries}\n</manifest>`);
 await fs.writeFile(mp, m);
+must(await read(path.join(app, 'src/main/res/xml/file_paths.xml')), /<cache-path[^>]*path="\."/, 'cache-path i file_paths.xml (bruges til at åbne/dele bilag)');
+must(m, /\.fileprovider/, 'FileProvider');
 console.log('android patchet');

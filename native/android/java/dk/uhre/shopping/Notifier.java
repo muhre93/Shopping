@@ -41,7 +41,7 @@ final class Notifier {
     }
 
     /** Kaldes fra en baggrundstråd. Viser varerne og sender samme besked til uret. */
-    static void arrive(Context c, String chain, String storeName, int n, int any) {
+    static boolean arrive(Context c, String chain, String storeName, int n, int any) {
         String name = Prefs.chainName(chain);
         java.util.List<String> names = new java.util.ArrayList<>();
         org.json.JSONObject lists = Prefs.lists(c);
@@ -49,7 +49,8 @@ final class Notifier {
             org.json.JSONArray a = lists.optJSONArray(k);
             for (int i = 0; a != null && i < a.length(); i++) names.add(a.optString(i));
         }
-        String text = n + (n == 1 ? " vare" : " varer") + " på listen" + (any > 0 ? " + " + any + " hvor som helst" : "");
+        String text = n == 0 ? any + (any == 1 ? " vare" : " varer") + ", der kan købes hvor som helst"
+            : n + (n == 1 ? " vare" : " varer") + " på listen" + (any > 0 ? " + " + any + " hvor som helst" : "");
         boolean watch = sendToWatch(c, "/shopping/arrive", chain, name, names, n + any);
         Notification.InboxStyle style = new Notification.InboxStyle().setSummaryText(text);
         for (int i = 0; i < names.size() && i < 7; i++) style.addLine("• " + names.get(i));
@@ -63,7 +64,7 @@ final class Notifier {
             .addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "Ikke nu i dag", act(c, chain, "snooze", 3)).build());
         // Har uret Shopping-appen, viser uret sin egen notifikation (der åbner listen på uret) – så ingen dublet
         if (watch) b.setLocalOnly(true);
-        post(c, ID_ARRIVE, b.build());
+        return post(c, ID_ARRIVE, b.build());
     }
 
     /** Sender til ure med Shopping-appen. Returnerer true hvis mindst ét ur fik beskeden. */
@@ -99,10 +100,11 @@ final class Notifier {
         post(c, ID_LEAVE, no);
     }
 
-    static void post(Context c, int id, Notification n) {
+    static boolean post(Context c, int id, Notification n) {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) return;
+        if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) return false;
         nm.cancel(id == ID_ARRIVE ? ID_LEAVE : ID_ARRIVE);
         nm.notify(id, n);
+        return true;
     }
 }

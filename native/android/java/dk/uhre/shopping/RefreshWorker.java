@@ -63,7 +63,8 @@ public class RefreshWorker extends Worker {
                 Location.distanceBetween(loc.getLatitude(), loc.getLongitude(), Prefs.p(c).getFloat("centerLat", 0f), Prefs.p(c).getFloat("centerLon", 0f), dd);
                 boolean fresh = System.currentTimeMillis() - Prefs.p(c).getLong("storesAt", 0) < 7 * 86400000L;
                 if (dd[0] < 6000 && fresh && Prefs.stores(c).length() > 0) {
-                    if (Prefs.p(c).getInt("registered", 0) == 0) GeofenceManager.register(c); // fx efter genstart
+                    // Fx efter genstart. Én gang i døgnet også ellers: Android kan smide zonerne væk uden at sige det
+                    if (Prefs.p(c).getInt("registered", 0) == 0 || System.currentTimeMillis() - Prefs.p(c).getLong("registeredAt", 0) > 24 * 3600000L) GeofenceManager.register(c);
                     return Result.success();
                 }
                 Prefs.log(c, String.format(java.util.Locale.ROOT, "Tjek: %.0f km fra de kendte butikker – henter nye", dd[0] / 1000));

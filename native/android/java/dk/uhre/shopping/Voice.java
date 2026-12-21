@@ -75,9 +75,9 @@ final class Voice implements RecognitionListener {
         // Gentager det nye stykke det forrige? Så erstat i stedet for at tilføje
         int lastComma = done.lastIndexOf(", ");
         String last = lastComma >= 0 ? done.substring(lastComma + 2) : done.toString();
-        if (!last.isEmpty() && t.toLowerCase().startsWith(last.toLowerCase())) {
+        if (!last.isEmpty() && (t.equalsIgnoreCase(last) || t.toLowerCase().startsWith(last.toLowerCase() + " "))) {
             done.setLength(lastComma >= 0 ? lastComma : 0);
-        } else if (d.endsWith(t.toLowerCase())) return;
+        } else if (d.endsWith(" " + t.toLowerCase())) return; // hele ord: "æg" efter "pålæg" er en ny vare
         if (done.length() > 0) done.append(", ");
         done.append(t);
     }
@@ -85,7 +85,7 @@ final class Voice implements RecognitionListener {
         String p = partial.trim();
         return done.length() == 0 ? p : (p.isEmpty() ? done.toString() : done + ", " + p);
     }
-    private void restart() { main.postDelayed(this::listen, 80); }
+    private void restart(int ms) { main.postDelayed(this::listen, ms); }
 
     @Override public void onReadyForSpeech(Bundle b) { sink.emit("ready", full()); }
     @Override public void onBeginningOfSpeech() {}
@@ -104,18 +104,19 @@ final class Voice implements RecognitionListener {
         partial = "";
         append(t);
         sink.emit("partial", full());
-        if (active) restart();
+        if (active) restart(80);
     }
     @Override public void onError(int e) {
         if (!active) return;
         if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { active = false; sink.emit("error", "perm"); return; }
         if (!partial.isEmpty()) { append(partial); partial = ""; }
-        if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || e == SpeechRecognizer.ERROR_CLIENT) {
-            main.postDelayed(() -> { stopInternal(); if (!active) return; sr = SpeechRecognizer.createSpeechRecognizer(ctx); sr.setRecognitionListener(this); listen(); }, 150);
+        if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || e == SpeechRecognizer.ERROR_CLIENT || e == 10 || e == 11) { // 10: for mange forsøg, 11: genkenderen er stoppet
+            main.postDelayed(() -> { stopInternal(); if (!active) return; sr = SpeechRecognizer.createSpeechRecognizer(ctx); sr.setRecognitionListener(this); listen(); }, e == 10 ? 1500 : 150);
             return;
         }
-        if (e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT || e == SpeechRecognizer.ERROR_SERVER) { sink.emit("error", "network"); }
+        if (e == 12 || e == 13) { active = false; sink.emit("error", "lang"); return; } // dansk findes ikke på enheden
+        if (e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT || e == SpeechRecognizer.ERROR_SERVER) { sink.emit("error", "network"); restart(1500); return; }
         // ERROR_NO_MATCH / ERROR_SPEECH_TIMEOUT: bare lyt videre
-        restart();
+        restart(80);
     }
 }

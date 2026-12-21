@@ -41,38 +41,10 @@ public class GeofenceReceiver extends BroadcastReceiver {
                 + (loc != null ? String.format(java.util.Locale.ROOT, " · GPS ±%.0f m", loc.getAccuracy()) : ""));
             // "Med det samme": besked ved indgang. Ellers først når man har været der i ventetiden (DWELL).
             boolean instant = Prefs.dwellMs(c) <= 1000;
-            if ((instant && tr == Geofence.GEOFENCE_TRANSITION_ENTER) || (!instant && tr == Geofence.GEOFENCE_TRANSITION_DWELL)) onDwell(c, s, chain, loc);
-            else if (tr == Geofence.GEOFENCE_TRANSITION_EXIT) onExit(c, s, chain);
+            if ((instant && tr == Geofence.GEOFENCE_TRANSITION_ENTER) || (!instant && tr == Geofence.GEOFENCE_TRANSITION_DWELL)) {
+                if (StoreCheck.evaluate(c, s, loc) == StoreCheck.Verdict.AGAIN) StoreCheck.recheck(c, id);
+            } else if (tr == Geofence.GEOFENCE_TRANSITION_EXIT) { StoreCheck.cancel(c, id); onExit(c, s, chain); }
         }
-    }
-
-    private void onDwell(Context c, JSONObject s, String chain, Location loc) {
-        // Kører man (over ca. 9 km/t), er man ikke i butikken – bare forbi
-        if (loc != null && loc.hasSpeed() && loc.getSpeed() > 2.5f) {
-            Prefs.log(c, String.format(java.util.Locale.ROOT, "  ↳ ingen besked: kører forbi (%.0f km/t)", loc.getSpeed() * 3.6f));
-            return;
-        }
-        if (loc != null) {
-            float[] d = new float[1];
-            Location.distanceBetween(loc.getLatitude(), loc.getLongitude(), s.optDouble("lat"), s.optDouble("lon"), d);
-            // GPS inde i en butik er ofte 30-80 m ved siden af – giv lidt luft efter hvor præcis placeringen er
-            float slack = Math.min(loc.getAccuracy(), 100f);
-            if (d[0] > Prefs.radius(c) + slack) { Prefs.log(c, String.format(java.util.Locale.ROOT, "  ↳ ingen besked: %.0f m fra butikken (grænse %.0f m)", d[0], Prefs.radius(c) + slack)); return; }
-        }
-        if (Prefs.snoozed(c, chain)) { Prefs.log(c, "  ↳ ingen besked: sat på pause i dag"); return; }
-        long now0 = System.currentTimeMillis();
-        if (chain.equals(Prefs.p(c).getString("lastChain", "")) && now0 - Prefs.p(c).getLong("lastAt", 0) < 45 * 60 * 1000L) { Prefs.log(c, "  ↳ ingen besked: allerede sendt for under 45 min siden"); return; }
-        boolean fresh = Fresh.fetch(c); // frisk liste (falder tilbage til den gemte, hvis der ikke er net)
-        JSONObject counts = Prefs.counts(c);
-        int n = counts.optInt(chain, 0), any = counts.optInt("any", 0);
-        if (n + any == 0) { Prefs.log(c, "  ↳ ingen besked: intet på listen til " + Prefs.chainName(chain) + (fresh ? "" : " (gemt liste – ingen net)")); return; }
-        long now = System.currentTimeMillis();
-        String last = Prefs.p(c).getString("lastChain", "");
-        long lastAt = Prefs.p(c).getLong("lastAt", 0);
-        if (chain.equals(last) && now - lastAt < 45 * 60 * 1000L) return; // ikke flere gange på samme tur
-        Prefs.p(c).edit().putString("lastChain", chain).putLong("lastAt", now).putString("lastStoreId", s.optString("id")).putBoolean("asked", false).apply();
-        Notifier.arrive(c, chain, s.optString("name"), n, any);
-        Prefs.log(c, "  ↳ besked sendt: " + n + " varer" + (any > 0 ? " + " + any + " hvor som helst" : ""));
     }
 
     private void onExit(Context c, JSONObject s, String chain) {
@@ -82,7 +54,8 @@ public class GeofenceReceiver extends BroadcastReceiver {
         long since = System.currentTimeMillis() - lastAt;
         if (since > 3 * 3600 * 1000L) return;
         if (since < 3 * 60 * 1000L) { Prefs.log(c, "  ↳ ingen \"Fik du det hele?\": var der under 3 min"); return; }
-        if (Prefs.counts(c).optInt(chain, 0) == 0) return; // listen er allerede tom
+        Fresh.fetch(c); // varer krydset af på uret eller hos den anden skal tælle med
+        if (Prefs.counts(c).optInt(chain, 0) == 0) return; // alt er taget
         Prefs.p(c).edit().putBoolean("asked", true).apply();
         Notifier.leave(c, chain);
     }

@@ -9,7 +9,8 @@ const aliasToKey = a => (ALIASES.find(([x]) => x === a.toLowerCase().replace(/\s
 // "til Netto", "i Rema 1000", "hos Føtex", "fra Lidl", "Netto:" ...
 const STORE_RE = new RegExp(`(?:^|[\\s,.;:!?])(?:(til|i|hos|fra|ved|på|i en|til en)\\s+)?(${STORE_ALT})(?=$|[\\s,.;:!?])(\\s*:)?`, 'gi');
 
-const VERB_RE = /^(?:\s|,|;|\.|og\b|så\b|også\b|samt\b|husk\b|at\b|lige\b|vi\b|jeg\b|du\b|skal\b|have\b|mangler\b|tilføj(?:e)?\b|køb(?:e)?\b|skriv\b|sæt\b|put\b|hent(?:e)?\b|noter?\b|tag\b|med\b|på\b|listen\b|indkøbslisten\b|til\b)+/i;
+// Hele ord (\b virker ikke med æøå: "pålæg" ville blive til "læg")
+const VERB_RE = /^(?:\s|,|;|\.|(?:og|så|også|samt|husk|at|lige|vi|jeg|du|skal|have|mangler|tilføje?|købe?|skriv|sæt|put|hente?|noter?|tag|med|på|listen|indkøbslisten|til)(?![a-zæøåé0-9]))+/i;
 const FILLER_RE = /^(?:noget|nogle|lidt|en smule|også)\s+/i;
 const TAIL_RE = /\s+(?:også|med|tak|please|på listen|til listen)$/i;
 
@@ -45,7 +46,7 @@ export function parseQuantity(piece) {
 
 function splitItems(segment) {
   return segment
-    .split(/,|;|\n|\s+og\s+|\s+samt\s+|\s+plus\s+|\s*&\s*|\s*\+\s*/i)
+    .split(/(?<!\d),|,(?!\d)|;|\n|\s+og\s+|\s+samt\s+|\s+plus\s+|\s*&\s*|\s*\+\s*/i)
     .map(p => p.replace(VERB_RE, '').trim())
     .filter(p => p && p.length > 1 && !/^(?:det|den|dem|alt|ting|varer)$/i.test(p));
 }

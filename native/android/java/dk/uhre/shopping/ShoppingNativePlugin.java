@@ -25,6 +25,12 @@ import com.getcapacitor.annotation.PermissionCallback;
 import com.google.android.gms.wearable.PutDataMapRequest;
 import com.google.android.gms.wearable.PutDataRequest;
 import com.google.android.gms.wearable.Wearable;
+import android.content.ClipData;
+import android.util.Base64;
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.io.FileOutputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -65,7 +71,17 @@ public class ShoppingNativePlugin extends Plugin {
     public void load() {
         RefreshWorker.schedulePeriodic(getContext());
         Intent i = getActivity().getIntent();
-        if (i != null && i.hasExtra("store")) pendingLaunch = launchData(i);
+        // Åbnes appen igen fra oversigten, sender Android den gamle besked en gang til – den må ikke købe alt igen
+        if (i != null && i.hasExtra("store") && (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            pendingLaunch = launchData(i);
+            i.removeExtra("store");
+        }
+        getActivity().runOnUiThread(() -> getActivity().getOnBackPressedDispatcher().addCallback(getActivity(), new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (hasListeners("back")) notifyListeners("back", new JSObject());
+                else getActivity().moveTaskToBack(true);
+            }
+        }));
         getActivity().runOnUiThread(() -> {
             // Appen tegnes under statuslinjen (Android 15). Mørke ikoner i lys tilstand, lyse i mørk.
             boolean dark = (getContext().getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -73,6 +89,42 @@ public class ShoppingNativePlugin extends Plugin {
             WindowCompat.getInsetsController(getActivity().getWindow(), getActivity().getWindow().getDecorView()).setAppearanceLightStatusBars(!dark);
             WindowCompat.getInsetsController(getActivity().getWindow(), getActivity().getWindow().getDecorView()).setAppearanceLightNavigationBars(!dark);
         });
+    }
+
+    @PluginMethod
+    public void minimize(PluginCall call) { getActivity().moveTaskToBack(true); call.resolve(); }
+
+    /** Mikrofonen må ikke køre videre, når appen ikke er fremme. */
+    @Override
+    protected void handleOnStop() { super.handleOnStop(); if (voice != null) voice.stop(); }
+
+    // ---------- Bilag: åbn/del i andre apps ----------
+    private Intent fileIntent(PluginCall call, String action) throws Exception {
+        String data = call.getString("data", ""), name = call.getString("name", "kvittering.jpg").replaceAll("[^\\p{L}\\p{N}._ -]", "_");
+        File dir = new File(getContext().getCacheDir(), "bilag");
+        File[] old = dir.listFiles();
+        if (old != null) for (File f : old) f.delete();
+        dir.mkdirs();
+        File f = new File(dir, name);
+        try (FileOutputStream os = new FileOutputStream(f)) { os.write(Base64.decode(data.substring(data.indexOf(',') + 1), Base64.DEFAULT)); }
+        Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+        String mime = data.startsWith("data:") && data.indexOf(';') > 5 ? data.substring(5, data.indexOf(';')) : "application/octet-stream";
+        Intent i = new Intent(action);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (Intent.ACTION_VIEW.equals(action)) i.setDataAndType(uri, mime);
+        else { i.setType(mime); i.putExtra(Intent.EXTRA_STREAM, uri); i.putExtra(Intent.EXTRA_TEXT, call.getString("text", "")); i.setClipData(ClipData.newRawUri("", uri)); }
+        return i;
+    }
+    @PluginMethod
+    public void openFile(PluginCall call) {
+        try { getActivity().startActivity(fileIntent(call, Intent.ACTION_VIEW)); call.resolve(); }
+        catch (android.content.ActivityNotFoundException e) { call.reject("Telefonen har ingen app til at vise filen"); }
+        catch (Exception e) { call.reject("Kunne ikke åbne filen"); }
+    }
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        try { getActivity().startActivity(Intent.createChooser(fileIntent(call, Intent.ACTION_SEND), "Del kvittering")); call.resolve(); }
+        catch (Exception e) { call.reject("Kunne ikke dele filen"); }
     }
 
     /** Højden på statuslinjen og navigationslinjen i CSS-pixels, så web-appen kan holde sig fri af dem. */
@@ -185,7 +237,10 @@ public class ShoppingNativePlugin extends Plugin {
     @PluginMethod
     public void setup(PluginCall call) {
         try {
-            JSArray stores = call.getArray("stores", new JSArray());
+            JSArray stores = call.getArray("stores");
+            // Uden butikker: kun cirkel/ventetid er ændret – behold de butikker, telefonen kender
+            boolean keep = stores == null;
+            if (keep) stores = new JSArray(Prefs.stores(getContext()).toString());
             JSONArray clean = new JSONArray();
             for (int i = 0; i < stores.length() && i < 90; i++) {
                 JSONObject s = stores.getJSONObject(i);
@@ -197,18 +252,19 @@ public class ShoppingNativePlugin extends Plugin {
             float radius = call.getFloat("radius", 25f);
             int dwellMs = call.getInt("dwellMs", 120000);
             String sig = clean.toString() + "|" + radius + "|" + dwellMs;
-            if (sig.equals(Prefs.p(getContext()).getString("setupSig", "")) && Prefs.p(getContext()).getInt("registered", 0) > 0) {
+            if (sig.equals(Prefs.p(getContext()).getString("setupSig", "")) && Prefs.p(getContext()).getInt("registered", 0) > 0
+                && System.currentTimeMillis() - Prefs.p(getContext()).getLong("registeredAt", 0) < 12 * 3600000L) {
                 // Intet ændret: rør ikke zonerne (en ny opsætning nulstiller Androids "står i butikken"-ur)
                 JSObject r = new JSObject(); r.put("count", Prefs.p(getContext()).getInt("registered", 0)); r.put("unchanged", true); call.resolve(r); return;
             }
             Prefs.p(getContext()).edit()
                 .putString("setupSig", sig)
-                .putLong("storesAt", System.currentTimeMillis())
+                .putLong("storesAt", keep ? Prefs.p(getContext()).getLong("storesAt", 0) : System.currentTimeMillis())
                 .putString("stores", clean.toString())
                 .putFloat("radius", call.getFloat("radius", 25f))
                 .putInt("dwellMs", call.getInt("dwellMs", 120000))
-                .putFloat("centerLat", call.getFloat("centerLat", 0f))
-                .putFloat("centerLon", call.getFloat("centerLon", 0f))
+                .putFloat("centerLat", keep ? Prefs.p(getContext()).getFloat("centerLat", 0f) : call.getFloat("centerLat", 0f))
+                .putFloat("centerLon", keep ? Prefs.p(getContext()).getFloat("centerLon", 0f) : call.getFloat("centerLon", 0f))
                 .apply();
             int n = GeofenceManager.register(getContext());
             JSObject r = new JSObject(); r.put("count", n); call.resolve(r);
@@ -227,7 +283,7 @@ public class ShoppingNativePlugin extends Plugin {
     @PluginMethod
     public void snooze(PluginCall call) {
         String chain = call.getString("chain");
-        if (chain != null) Prefs.snooze(getContext(), chain);
+        if (chain != null) { if (call.getBoolean("off", false)) Prefs.p(getContext()).edit().remove("snooze_" + chain).apply(); else Prefs.snooze(getContext(), chain); }
         call.resolve();
     }
 
@@ -267,7 +323,7 @@ public class ShoppingNativePlugin extends Plugin {
                 try { JSONObject l = Prefs.lists(c); l.put("netto", new JSONArray().put("Mælk").put("Rugbrød").put("Æg (eksempel)")); Prefs.p(c).edit().putString("lists", l.toString()).apply(); } catch (Exception ignored) {}
                 best = 3;
             }
-            Notifier.arrive(c, chain, "", best, counts.optInt("any", 0));
+            if (!Notifier.arrive(c, chain, "", best, counts.optInt("any", 0))) { call.reject("Notifikationer er slået fra"); return; }
             JSObject r = new JSObject(); r.put("store", chain); call.resolve(r);
         }).start();
     }

@@ -65,7 +65,7 @@ final class GeofenceManager {
                     .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER | GeofencingRequest.INITIAL_TRIGGER_DWELL)
                     .addGeofences(list).build();
                 client.addGeofences(req, pi)
-                    .addOnSuccessListener(v -> { Prefs.p(c).edit().putInt("registered", n).putString("geoError", "").apply(); Prefs.log(c, "Holder øje med " + Math.max(0, n - 1) + " butikker"); })
+                    .addOnSuccessListener(v -> { Prefs.p(c).edit().putInt("registered", n).putLong("registeredAt", System.currentTimeMillis()).putString("geoError", "").apply(); Prefs.log(c, "Holder øje med " + Math.max(0, n - 1) + " butikker"); })
                     .addOnFailureListener(e -> {
                         Log.w("Shopping", "geofence", e);
                         String m = String.valueOf(e.getMessage());
